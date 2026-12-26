@@ -1,6 +1,14 @@
-import React, { useState } from 'react';
-import { Heart, Play, Plus } from 'lucide-react';
-import { usePlayer } from '../context/PlayerContext';
+import React, { useRef, useState } from 'react';
+import {
+  Clock,
+  Download,
+  Heart,
+  Play,
+  Plus,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
+import { APP_VERSION, usePlayer } from '../context/PlayerContext';
 import type { Track } from '../types/music';
 import { ArtworkImage } from '../components/ArtworkImage';
 import { TrackRow } from '../components/TrackRow';
@@ -11,20 +19,61 @@ export const LibraryPage: React.FC = () => {
   const {
     playlists,
     likedTrackIds,
+    recentTrackIds,
     resolveTrack,
     playPlaylist,
     openPlaylist,
     setCreatePlaylistOpen,
     toggleLike,
     navigateTo,
+    exportLibraryData,
+    importLibraryData,
+    clearCacheAndResetApp,
+    showToast,
   } = usePlayer();
   const [tab, setTab] = useState<LibraryTab>('all');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const likedTracks = likedTrackIds
     .map((id) => resolveTrack(id))
     .filter((t): t is Track => Boolean(t));
 
+  const recentTracks = recentTrackIds
+    .map((id) => resolveTrack(id))
+    .filter((t): t is Track => Boolean(t && !t.id.startsWith('trk-')))
+    .slice(0, 10);
+
   const savedPlaylists = playlists.filter((p) => p.id !== 'pl-liked');
+
+  const handleImportClick = () => {
+    fileInputRef.current?.click();
+  };
+
+  const handleFileChange = async (
+    event: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      importLibraryData(text);
+    } catch {
+      showToast('Could not read the selected JSON file.');
+    }
+  };
+
+  const handleReset = async () => {
+    setIsResetting(true);
+    try {
+      await clearCacheAndResetApp();
+    } finally {
+      setIsResetting(false);
+      setConfirmReset(false);
+    }
+  };
 
   return (
     <div className="space-y-8 pb-8">
@@ -201,6 +250,31 @@ export const LibraryPage: React.FC = () => {
         </section>
       )}
 
+      {/* Recently Played */}
+      {tab === 'all' && recentTracks.length > 0 && (
+        <section>
+          <div className="flex items-center gap-2 mb-4">
+            <Clock className="h-4 w-4 text-[#E11D48]" />
+            <h2 className="text-xl font-bold tracking-tight text-white">
+              Recently Played
+            </h2>
+            <span className="text-xs text-zinc-500 tabular-nums">
+              Last {recentTracks.length}
+            </span>
+          </div>
+          <div className="space-y-1">
+            {recentTracks.map((track, idx) => (
+              <TrackRow
+                key={`recent-${track.id}`}
+                track={track}
+                index={idx}
+                queueContext={recentTracks}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Liked Songs Table */}
       {(tab === 'all' || tab === 'liked') && (
         <section>
@@ -251,6 +325,84 @@ export const LibraryPage: React.FC = () => {
           )}
         </section>
       )}
+
+      {/* Data & Diagnostics */}
+      <section className="rounded-xl border border-white/[0.08] bg-[#121216] p-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h2 className="text-sm font-semibold text-white">
+                Backup & Diagnostics
+              </h2>
+              <span className="rounded-md border border-white/[0.1] bg-[#18181D] px-2 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums">
+                {APP_VERSION}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-zinc-400">
+              Export or restore your playlists, likes, and listening history as JSON.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleFileChange}
+              className="hidden"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={exportLibraryData}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#18181D] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export Library (JSON)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleImportClick}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#18181D] px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/[0.08] hover:text-white transition-colors whitespace-nowrap"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>Import Library (JSON)</span>
+            </button>
+
+            {confirmReset ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isResetting}
+                  onClick={handleReset}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#E11D48] px-3 py-2 text-xs font-medium text-white hover:bg-[#FF2E4C] disabled:opacity-60 transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>{isResetting ? 'Resetting...' : 'Confirm Reset'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isResetting}
+                  onClick={() => setConfirmReset(false)}
+                  className="rounded-lg border border-white/[0.1] bg-[#18181D] px-2.5 py-2 text-xs font-medium text-zinc-300 hover:text-white transition-colors"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmReset(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E11D48]/35 bg-[#E11D48]/10 px-3 py-2 text-xs font-medium text-[#FDA4AF] hover:bg-[#E11D48]/20 hover:text-white transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>Clear Cache & Reset App</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
     </div>
   );
 };

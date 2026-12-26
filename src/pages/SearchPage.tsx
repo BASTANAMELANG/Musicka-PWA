@@ -139,7 +139,7 @@ export const SearchPage: React.FC = () => {
       } finally {
         setIsSearchingLive(false);
       }
-    }, 350);
+    }, 300);
 
     return () => {
       window.clearTimeout(timer);

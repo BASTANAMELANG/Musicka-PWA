@@ -145,9 +145,17 @@ export const Sidebar: React.FC = () => {
           })}
         </div>
 
-        {/* PWA Install button anchored cleanly at bottom of sidebar */}
-        <div className="pt-3 pb-4 px-1">
+        {/* PWA Install button + subtle brand credit anchored cleanly at bottom of sidebar */}
+        <div className="pt-3 pb-4 px-1 space-y-2.5">
           <PWAInstallButton />
+          <a
+            href="https://instagram.com/MUSICKAPH"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="block text-center text-[11px] font-medium tracking-wider text-zinc-500 hover:text-[#FF2E4C] transition-colors"
+          >
+            @MUSICKAPH
+          </a>
         </div>
       </div>
     </aside>

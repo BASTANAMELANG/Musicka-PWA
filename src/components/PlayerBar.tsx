@@ -10,12 +10,22 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Timer,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
+import type { SleepTimerOption } from '../types/music';
 import { formatTime } from '../utils/format';
 import { ArtworkImage } from './ArtworkImage';
+
+const SLEEP_OPTIONS: { id: SleepTimerOption; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: '15m', label: '15m' },
+  { id: '30m', label: '30m' },
+  { id: '1h', label: '1h' },
+  { id: 'end-of-track', label: 'End of Track' },
+];
 
 export const PlayerBar: React.FC = () => {
   const {
@@ -30,6 +40,9 @@ export const PlayerBar: React.FC = () => {
     isLiked,
     isLyricsOpen,
     isQueueOpen,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    setSleepTimer,
     togglePlayPause,
     playNext,
     playPrevious,
@@ -46,6 +59,7 @@ export const PlayerBar: React.FC = () => {
 
   const progressRef = useRef<HTMLDivElement | null>(null);
   const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   const liked = isLiked(currentTrack.id);
@@ -256,8 +270,60 @@ export const PlayerBar: React.FC = () => {
             </div>
           </div>
 
-          {/* Right: Lyrics, Queue, Volume */}
+          {/* Right: Sleep Timer, Lyrics, Queue, Volume */}
           <div className="flex items-center justify-end gap-2">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSleepMenuOpen((prev) => !prev)}
+                className={`inline-flex items-center gap-1 p-2 rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] ${
+                  sleepTimerMode !== 'off'
+                    ? 'text-[#E11D48] bg-[#E11D48]/10'
+                    : 'text-zinc-400 hover:text-white hover:bg-white/[0.05]'
+                }`}
+                aria-label="Sleep timer"
+                title="Sleep timer"
+              >
+                <Timer className="h-4 w-4" />
+                {sleepTimerRemainingSec !== null ? (
+                  <span className="text-[10px] font-medium tabular-nums">
+                    {formatTime(sleepTimerRemainingSec)}
+                  </span>
+                ) : sleepTimerMode === 'end-of-track' ? (
+                  <span className="text-[10px] font-medium">End</span>
+                ) : null}
+              </button>
+
+              {sleepMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute bottom-full right-0 mb-2 w-40 rounded-xl border border-white/10 bg-[#18181D] p-1.5 shadow-2xl z-50"
+                >
+                  <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
+                    Sleep Timer
+                  </p>
+                  {SLEEP_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setSleepTimer(opt.id);
+                        setSleepMenuOpen(false);
+                      }}
+                      className={`w-full rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        sleepTimerMode === opt.id
+                          ? 'bg-[#E11D48]/20 text-[#FF2E4C] font-medium'
+                          : 'text-zinc-200 hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => setLyricsOpen(!isLyricsOpen)}
@@ -288,7 +354,15 @@ export const PlayerBar: React.FC = () => {
               <ListMusic className="h-4 w-4" />
             </button>
 
-            <div className="flex items-center gap-1.5 ml-1">
+            <div
+              className="flex items-center gap-1.5 ml-1"
+              title="Scroll mouse wheel to adjust volume"
+              onWheel={(e) => {
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 0.05 : -0.05;
+                setVolume(effectiveVolume + delta);
+              }}
+            >
               <button
                 type="button"
                 onClick={toggleMute}

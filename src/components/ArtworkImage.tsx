@@ -1,5 +1,4 @@
-import React, { useState } from 'react';
-import { Disc3 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
 
 interface ArtworkImageProps {
   src: string;
@@ -9,37 +8,31 @@ interface ArtworkImageProps {
   loading?: 'lazy' | 'eager';
 }
 
+const FALLBACK_ARTWORK = '/icon.png';
+
 export const ArtworkImage: React.FC<ArtworkImageProps> = ({
   src,
   alt,
   className = '',
-  accentColor = '#E11D48',
   loading = 'lazy',
 }) => {
-  const [failed, setFailed] = useState(false);
+  const [imgSrc, setImgSrc] = useState(src || FALLBACK_ARTWORK);
 
-  if (failed || !src) {
-    return (
-      <div
-        className={`flex items-center justify-center bg-[#18181D] text-zinc-400 ${className}`}
-        style={{
-          background: `radial-gradient(circle at 30% 25%, ${accentColor}38, #121216 70%)`,
-        }}
-        role="img"
-        aria-label={alt}
-      >
-        <Disc3 className="h-1/3 w-1/3 max-h-10 max-w-10 opacity-70" />
-      </div>
-    );
-  }
+  useEffect(() => {
+    setImgSrc(src || FALLBACK_ARTWORK);
+  }, [src]);
 
   return (
     <img
-      src={src}
+      src={imgSrc}
       alt={alt}
       loading={loading}
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => {
+        if (imgSrc !== FALLBACK_ARTWORK) {
+          setImgSrc(FALLBACK_ARTWORK);
+        }
+      }}
       className={`object-cover bg-[#18181D] ${className}`}
     />
   );

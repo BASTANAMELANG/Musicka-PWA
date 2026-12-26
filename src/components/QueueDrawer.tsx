@@ -1,9 +1,25 @@
 import React from 'react';
-import { Play, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Play,
+  Timer,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
+import type { SleepTimerOption } from '../types/music';
 import { formatTime } from '../utils/format';
 import { ArtworkImage } from './ArtworkImage';
 import { EqualizerBars } from './EqualizerBars';
+
+const SLEEP_OPTIONS: { id: SleepTimerOption; label: string }[] = [
+  { id: 'off', label: 'Off' },
+  { id: '15m', label: '15m' },
+  { id: '30m', label: '30m' },
+  { id: '1h', label: '1h' },
+  { id: 'end-of-track', label: 'End of Track' },
+];
 
 export const QueueDrawer: React.FC = () => {
   const {
@@ -11,8 +27,12 @@ export const QueueDrawer: React.FC = () => {
     currentTrack,
     isPlaying,
     isQueueOpen,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    setSleepTimer,
     setQueueOpen,
     playTrack,
+    moveQueueItem,
     removeFromQueue,
     clearUpcomingQueue,
   } = usePlayer();
@@ -72,6 +92,44 @@ export const QueueDrawer: React.FC = () => {
             </div>
           </div>
 
+          {/* Sleep Timer */}
+          <div className="rounded-xl border border-white/[0.06] bg-[#18181D]/60 p-3">
+            <div className="flex items-center justify-between mb-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+                <Timer className="h-3.5 w-3.5 text-[#E11D48]" />
+                Sleep Timer
+              </span>
+              {sleepTimerRemainingSec !== null ? (
+                <span className="text-[11px] font-medium text-[#FF2E4C] tabular-nums">
+                  {formatTime(sleepTimerRemainingSec)}
+                </span>
+              ) : sleepTimerMode === 'end-of-track' ? (
+                <span className="text-[11px] font-medium text-[#FF2E4C]">
+                  End of track
+                </span>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {SLEEP_OPTIONS.map((opt) => {
+                const active = sleepTimerMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setSleepTimer(opt.id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'bg-[#E11D48] text-white'
+                        : 'bg-[#121216] text-zinc-300 border border-white/[0.08] hover:text-white hover:border-white/20'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Next Up */}
           <div>
             <div className="flex items-center justify-between mb-2.5 px-1">
@@ -82,9 +140,9 @@ export const QueueDrawer: React.FC = () => {
                 <button
                   type="button"
                   onClick={clearUpcomingQueue}
-                  className="text-xs text-zinc-400 hover:text-white transition-colors"
+                  className="text-xs text-zinc-400 hover:text-[#FF2E4C] transition-colors"
                 >
-                  Clear
+                  Clear Queue
                 </button>
               )}
             </div>
@@ -95,10 +153,10 @@ export const QueueDrawer: React.FC = () => {
               </p>
             ) : (
               <div className="space-y-1">
-                {upcoming.map((track) => (
+                {upcoming.map((track, idx) => (
                   <div
                     key={track.id}
-                    className="group flex items-center gap-3 rounded-lg p-2 hover:bg-white/[0.05] transition-colors"
+                    className="group flex items-center gap-2.5 rounded-lg p-2 hover:bg-white/[0.05] transition-colors"
                   >
                     <button
                       type="button"
@@ -130,18 +188,41 @@ export const QueueDrawer: React.FC = () => {
                       </p>
                     </button>
 
-                    <span className="text-[11px] tabular-nums text-zinc-500 group-hover:hidden">
+                    <span className="text-[11px] tabular-nums text-zinc-500 group-hover:hidden shrink-0">
                       {formatTime(track.duration)}
                     </span>
 
-                    <button
-                      type="button"
-                      onClick={() => removeFromQueue(track.id)}
-                      className="hidden group-hover:flex p-1.5 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] transition-colors"
-                      aria-label={`Remove ${track.title} from queue`}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    <div className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => moveQueueItem(track.id, 'up')}
+                        disabled={idx === 0}
+                        className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] disabled:opacity-30 transition-colors"
+                        aria-label={`Move ${track.title} up`}
+                        title="Move up"
+                      >
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moveQueueItem(track.id, 'down')}
+                        disabled={idx === upcoming.length - 1}
+                        className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/[0.08] disabled:opacity-30 transition-colors"
+                        aria-label={`Move ${track.title} down`}
+                        title="Move down"
+                      >
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeFromQueue(track.id)}
+                        className="p-1 rounded-md text-zinc-400 hover:text-[#FF2E4C] hover:bg-white/[0.08] transition-colors"
+                        aria-label={`Remove ${track.title} from queue`}
+                        title="Remove"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

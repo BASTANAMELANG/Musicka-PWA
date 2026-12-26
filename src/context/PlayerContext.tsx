@@ -12,10 +12,18 @@ import {
   TRACKS,
   getTrackById,
 } from '../data/catalog';
-import type { Playlist, RepeatMode, Track, ViewType } from '../types/music';
+import type {
+  Playlist,
+  RepeatMode,
+  SleepTimerOption,
+  Track,
+  ViewType,
+} from '../types/music';
 import { audioEngine } from '../utils/audioEngine';
 
-const STORAGE_KEY = 'musickaph_state_v2';
+export const APP_VERSION = 'v2.0.0';
+const STORAGE_KEY = 'musickaph_storage_v2';
+const LEGACY_STORAGE_KEY = 'musickaph_state_v2';
 
 const LIKED_PLAYLIST_BASE: Playlist =
   INITIAL_PLAYLISTS.find((p) => p.id === 'pl-liked') ?? {
@@ -38,9 +46,28 @@ interface PersistedState {
   lastTrackId: string;
 }
 
+function safeReadStorage(key: string): string | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeWriteStorage(key: string, value: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage quota or privacy-mode errors
+  }
+}
+
 function loadPersistedState(): PersistedState {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw =
+      safeReadStorage(STORAGE_KEY) ?? safeReadStorage(LEGACY_STORAGE_KEY);
     if (!raw) throw new Error('empty');
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
     const savedTracks =
@@ -101,6 +128,11 @@ interface PlayerContextValue {
   isMuted: boolean;
   soundEnabled: boolean;
 
+  // Sleep timer
+  sleepTimerMode: SleepTimerOption;
+  sleepTimerRemainingSec: number | null;
+  setSleepTimer: (mode: SleepTimerOption) => void;
+
   // Library & history
   likedTrackIds: string[];
   recentTrackIds: string[];
@@ -138,6 +170,7 @@ interface PlayerContextValue {
   resolveTrack: (trackId: string) => Track | undefined;
   addToQueue: (track: Track) => void;
   playNextInQueue: (track: Track) => void;
+  moveQueueItem: (trackId: string, direction: 'up' | 'down') => void;
   removeFromQueue: (trackId: string) => void;
   clearUpcomingQueue: () => void;
 
@@ -145,6 +178,10 @@ interface PlayerContextValue {
   deletePlaylist: (playlistId: string) => void;
   addTrackToPlaylist: (playlistId: string, trackId: string, track?: Track) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
+
+  exportLibraryData: () => void;
+  importLibraryData: (rawJson: string) => boolean;
+  clearCacheAndResetApp: () => Promise<void>;
 
   navigateTo: (view: ViewType) => void;
   openPlaylist: (playlistId: string) => void;
@@ -207,14 +244,22 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const [isCreatePlaylistOpen, setCreatePlaylistOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [sleepTimerMode, setSleepTimerMode] =
+    useState<SleepTimerOption>('off');
+  const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState<
+    number | null
+  >(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
   const currentTrackRef = useRef(currentTrack);
   currentTrackRef.current = currentTrack;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const sleepTimerModeRef = useRef(sleepTimerMode);
+  sleepTimerModeRef.current = sleepTimerMode;
   const hasUserSelectedRef = useRef(false);
 
   const setQueue = useCallback((tracks: Track[]) => {
@@ -266,22 +311,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     [savedTracks, currentTrack, addToPlaylistTrack, queue]
   );
 
-  // Persist user preferences & library to localStorage
+  // Persist user preferences & library to localStorage safely
   useEffect(() => {
-    try {
-      const payload: PersistedState = {
-        likedTrackIds,
-        recentTrackIds,
-        customPlaylists,
-        savedTracks,
-        volume,
-        soundEnabled,
-        lastTrackId: currentTrack.id,
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore storage quota errors
-    }
+    const payload: PersistedState = {
+      likedTrackIds,
+      recentTrackIds,
+      customPlaylists,
+      savedTracks,
+      volume,
+      soundEnabled,
+      lastTrackId: currentTrack.id,
+    };
+    safeWriteStorage(STORAGE_KEY, JSON.stringify(payload));
   }, [
     likedTrackIds,
     recentTrackIds,
@@ -305,15 +346,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     audioEngine.setEnabled(soundEnabled);
   }, [soundEnabled]);
 
-  useEffect(() => {
-    if (isPlaying) {
-      audioEngine.start(currentTrack, currentTimeRef.current);
-    } else {
-      audioEngine.pause();
-    }
-  }, [isPlaying, currentTrack]);
-
-  // Smooth playback timer
+  // Smooth playback helpers
   const getNextTrack = useCallback(
     (fromTrack: Track): Track | null => {
       if (queue.length === 0) return null;
@@ -330,14 +363,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     [queue, isShuffled, repeatMode]
   );
 
-  const pushRecent = useCallback((trackId: string) => {
+  const pushRecent = useCallback((track: Track) => {
+    setSavedTracks((prev) =>
+      prev[track.id] ? prev : { ...prev, [track.id]: track }
+    );
     setRecentTrackIds((prev) =>
-      [trackId, ...prev.filter((id) => id !== trackId)].slice(0, 10)
+      [track.id, ...prev.filter((id) => id !== track.id)].slice(0, 10)
     );
   }, []);
 
   const playNext = useCallback(() => {
     if (repeatMode === 'one') {
+      currentTimeRef.current = 0;
       setCurrentTime(0);
       audioEngine.seek(0);
       setIsPlaying(true);
@@ -346,13 +383,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     const next = getNextTrack(currentTrack);
     if (!next) return;
     setCurrentTrack(next);
+    currentTimeRef.current = 0;
     setCurrentTime(0);
-    pushRecent(next.id);
+    pushRecent(next);
     setIsPlaying(true);
   }, [repeatMode, getNextTrack, currentTrack, pushRecent]);
 
   const playPrevious = useCallback(() => {
     if (currentTimeRef.current > 4) {
+      currentTimeRef.current = 0;
       setCurrentTime(0);
       audioEngine.seek(0);
       return;
@@ -362,10 +401,106 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     const prevIdx = idx <= 0 ? queue.length - 1 : idx - 1;
     const prevTrack = queue[prevIdx];
     setCurrentTrack(prevTrack);
+    currentTimeRef.current = 0;
     setCurrentTime(0);
-    pushRecent(prevTrack.id);
+    pushRecent(prevTrack);
     setIsPlaying(true);
   }, [queue, currentTrack.id, pushRecent]);
+
+  // Start / pause playback with one automatic retry before skipping unavailable track
+  useEffect(() => {
+    if (retryTimerRef.current) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+
+    if (!isPlaying) {
+      try {
+        audioEngine.pause();
+      } catch {
+        // ignore pause errors
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const attemptPlay = (attempt: number) => {
+      if (cancelled) return;
+      try {
+        audioEngine.start(currentTrack, currentTimeRef.current);
+      } catch {
+        if (attempt === 0) {
+          retryTimerRef.current = window.setTimeout(() => {
+            attemptPlay(1);
+          }, 300);
+        } else {
+          showToast('Track unavailable, skipping...');
+          retryTimerRef.current = window.setTimeout(() => {
+            if (!cancelled) playNext();
+          }, 400);
+        }
+      }
+    };
+
+    attemptPlay(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimerRef.current) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [isPlaying, currentTrack, playNext, showToast]);
+
+  // Sleep timer configuration & countdown
+  const setSleepTimer = useCallback(
+    (mode: SleepTimerOption) => {
+      setSleepTimerMode(mode);
+      if (mode === 'off') {
+        setSleepTimerRemainingSec(null);
+        showToast('Sleep timer off');
+      } else if (mode === '15m') {
+        setSleepTimerRemainingSec(15 * 60);
+        showToast('Sleep timer set for 15 minutes');
+      } else if (mode === '30m') {
+        setSleepTimerRemainingSec(30 * 60);
+        showToast('Sleep timer set for 30 minutes');
+      } else if (mode === '1h') {
+        setSleepTimerRemainingSec(60 * 60);
+        showToast('Sleep timer set for 1 hour');
+      } else {
+        setSleepTimerRemainingSec(null);
+        showToast('Sleep timer: end of current track');
+      }
+    },
+    [showToast]
+  );
+
+  useEffect(() => {
+    if (
+      sleepTimerMode === 'off' ||
+      sleepTimerMode === 'end-of-track' ||
+      sleepTimerRemainingSec === null
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setSleepTimerRemainingSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          setIsPlaying(false);
+          setSleepTimerMode('off');
+          showToast('Sleep timer ended — playback paused');
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [sleepTimerMode, sleepTimerRemainingSec !== null, showToast]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -377,6 +512,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       const next = currentTimeRef.current + delta;
 
       if (next >= currentTrack.duration) {
+        if (sleepTimerModeRef.current === 'end-of-track') {
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          setIsPlaying(false);
+          setSleepTimerMode('off');
+          setSleepTimerRemainingSec(null);
+          showToast('Sleep timer ended — playback paused');
+          return;
+        }
         if (repeatMode === 'one') {
           currentTimeRef.current = 0;
           setCurrentTime(0);
@@ -396,7 +540,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
           currentTimeRef.current = 0;
           setCurrentTrack(nextTrack);
           setCurrentTime(0);
-          pushRecent(nextTrack.id);
+          pushRecent(nextTrack);
           return;
         }
         currentTimeRef.current = 0;
@@ -417,6 +561,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     isShuffled,
     getNextTrack,
     pushRecent,
+    showToast,
   ]);
 
   const playTrack = useCallback(
@@ -434,7 +579,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
         setCurrentTrack(track);
         currentTimeRef.current = 0;
         setCurrentTime(0);
-        pushRecent(track.id);
+        pushRecent(track);
         setIsPlaying(true);
       }
     },
@@ -458,7 +603,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       setCurrentTrack(chosen);
       currentTimeRef.current = 0;
       setCurrentTime(0);
-      pushRecent(chosen.id);
+      pushRecent(chosen);
       setIsPlaying(true);
     },
     [playlists, resolveTrack, pushRecent, showToast]
@@ -567,6 +712,23 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast(`Playing "${track.title}" next`);
     },
     [currentTrack.id, showToast]
+  );
+
+  const moveQueueItem = useCallback(
+    (trackId: string, direction: 'up' | 'down') => {
+      setQueueState((prev) => {
+        const idx = prev.findIndex((t) => t.id === trackId);
+        if (idx === -1) return prev;
+        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+        // Keep currentTrack anchored cleanly when moving inside upcoming items
+        const copy = [...prev];
+        const [item] = copy.splice(idx, 1);
+        copy.splice(targetIdx, 0, item);
+        return copy;
+      });
+    },
+    []
   );
 
   const removeFromQueue = useCallback((trackId: string) => {
@@ -686,7 +848,102 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     setIsVinylMode((prev) => !prev);
   }, []);
 
-  // Global keyboard shortcuts (Space play/pause, Escape close overlays)
+  const exportLibraryData = useCallback(() => {
+    try {
+      const payload = {
+        app: 'MusickaPH',
+        version: APP_VERSION,
+        exportedAt: new Date().toISOString(),
+        likedTrackIds,
+        recentTrackIds,
+        customPlaylists,
+        savedTracks,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `musickaph-library-${APP_VERSION}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Library exported as JSON');
+    } catch {
+      showToast('Unable to export library');
+    }
+  }, [likedTrackIds, recentTrackIds, customPlaylists, savedTracks, showToast]);
+
+  const importLibraryData = useCallback(
+    (rawJson: string): boolean => {
+      try {
+        const parsed = JSON.parse(rawJson) as Partial<PersistedState>;
+        if (!parsed || typeof parsed !== 'object') {
+          showToast('Invalid library backup file');
+          return false;
+        }
+        const nextSaved =
+          parsed.savedTracks && typeof parsed.savedTracks === 'object'
+            ? parsed.savedTracks
+            : {};
+        const nextLiked = Array.isArray(parsed.likedTrackIds)
+          ? parsed.likedTrackIds.filter((id) => typeof id === 'string')
+          : [];
+        const nextRecent = Array.isArray(parsed.recentTrackIds)
+          ? parsed.recentTrackIds
+              .filter((id) => typeof id === 'string')
+              .slice(0, 10)
+          : [];
+        const nextPlaylists = Array.isArray(parsed.customPlaylists)
+          ? parsed.customPlaylists.filter(
+              (p): p is Playlist =>
+                Boolean(p && typeof p.id === 'string' && typeof p.title === 'string' && Array.isArray(p.trackIds))
+            )
+          : [];
+
+        setSavedTracks((prev) => ({ ...prev, ...nextSaved }));
+        setLikedTrackIds(nextLiked);
+        setRecentTrackIds(nextRecent);
+        setCustomPlaylists(nextPlaylists);
+        showToast('Library imported successfully');
+        return true;
+      } catch {
+        showToast('Failed to parse library JSON');
+        return false;
+      }
+    },
+    [showToast]
+  );
+
+  const clearCacheAndResetApp = useCallback(async () => {
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const keys = await window.caches.keys();
+        await Promise.all(keys.map((k) => window.caches.delete(k)));
+      }
+      if (
+        typeof navigator !== 'undefined' &&
+        'serviceWorker' in navigator
+      ) {
+        const regs = await navigator.serviceWorker.getRegistrations();
+        await Promise.all(regs.map((r) => r.unregister()));
+      }
+      try {
+        window.localStorage.removeItem(STORAGE_KEY);
+        window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+        window.localStorage.removeItem('musickaph_state_v1');
+      } catch {
+        // ignore storage removal errors
+      }
+      window.location.reload();
+    } catch {
+      window.location.reload();
+    }
+  }, []);
+
+  // Global PC desktop keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -694,7 +951,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
-          target.isContentEditable);
+          target.isContentEditable ||
+          Boolean(target.closest('[contenteditable="true"]')));
 
       if (e.key === 'Escape') {
         setLyricsOpen(false);
@@ -704,19 +962,51 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
         return;
       }
       if (isInput) return;
+
+      const lower = e.key.toLowerCase();
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlayPause();
-      } else if (e.key.toLowerCase() === 'l' && (e.metaKey || e.ctrlKey)) {
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekTo(currentTimeRef.current + 5);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seekTo(currentTimeRef.current - 5);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setVolume(volume + 0.1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setVolume(volume - 0.1);
+      } else if (lower === 'l' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         setLyricsOpen((prev) => !prev);
-      } else if (e.key.toLowerCase() === 'm') {
+      } else if (lower === 'l' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        toggleLike(currentTrackRef.current.id, currentTrackRef.current);
+      } else if (lower === 'm' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         toggleMute();
+      } else if (lower === 'n' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        playNext();
+      } else if (lower === 'p' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        playPrevious();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [togglePlayPause, toggleMute]);
+  }, [
+    togglePlayPause,
+    seekTo,
+    setVolume,
+    volume,
+    toggleLike,
+    toggleMute,
+    playNext,
+    playPrevious,
+  ]);
 
   // Update browser tab title when playing
   useEffect(() => {
@@ -798,6 +1088,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     volume,
     isMuted,
     soundEnabled,
+    sleepTimerMode,
+    sleepTimerRemainingSec,
+    setSleepTimer,
     likedTrackIds,
     recentTrackIds,
     playlists,
@@ -829,12 +1122,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     resolveTrack,
     addToQueue,
     playNextInQueue,
+    moveQueueItem,
     removeFromQueue,
     clearUpcomingQueue,
     createPlaylist,
     deletePlaylist,
     addTrackToPlaylist,
     removeTrackFromPlaylist,
+    exportLibraryData,
+    importLibraryData,
+    clearCacheAndResetApp,
     navigateTo,
     openPlaylist,
     openArtist,

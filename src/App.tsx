@@ -8,6 +8,8 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { QueueDrawer } from './components/QueueDrawer';
 import { PlaylistModals } from './components/PlaylistModals';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { UpdateToast } from './components/UpdateToast';
 import { HomePage } from './pages/HomePage';
 import { ExplorePage } from './pages/ExplorePage';
 import { SearchPage } from './pages/SearchPage';
@@ -67,14 +69,19 @@ const AppShell: React.FC = () => {
 
       {/* Playlist Creation / Add-to-Playlist Modals & Toast */}
       <PlaylistModals />
+
+      {/* Service Worker Update Toast */}
+      <UpdateToast />
     </div>
   );
 };
 
 export default function App() {
   return (
-    <PlayerProvider>
-      <AppShell />
-    </PlayerProvider>
+    <ErrorBoundary>
+      <PlayerProvider>
+        <AppShell />
+      </PlayerProvider>
+    </ErrorBoundary>
   );
 }

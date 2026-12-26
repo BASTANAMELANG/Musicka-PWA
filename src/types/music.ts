@@ -45,6 +45,8 @@ export interface Playlist {
 
 export type RepeatMode = 'off' | 'all' | 'one';
 
+export type SleepTimerOption = 'off' | '15m' | '30m' | '1h' | 'end-of-track';
+
 export type ViewType =
   | 'home'
   | 'explore'
