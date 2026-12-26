@@ -1,13 +1,19 @@
 import type { Track } from '../types/music';
 
-/**
- * Hybrid Audio Engine for MusickaPH PWA:
- * - Uses HTML5 <audio> via /api/stream?id=... for live YouTube Music tracks.
- * - Falls back to the soft Web Audio API ambient pad synth for built-in mock tracks ("trk-xx").
- */
+declare global {
+  interface Window {
+    YT?: any;
+    onYouTubeIframeAPIReady?: () => void;
+  }
+}
+
 class HybridAudioEngine {
-  private audio: HTMLAudioElement | null = null;
-  private currentStreamId: string | null = null;
+  private ytPlayer: any = null;
+  private ytReady = false;
+  private ytContainerId = 'musickaph-yt-player';
+  private pendingVideoId: string | null = null;
+  private pendingStartTime = 0;
+  private currentVideoId: string | null = null;
   private isLiveMode = false;
 
   // Ambient synth fallback state
@@ -24,15 +30,93 @@ class HybridAudioEngine {
   private enabled = true;
   private playing = false;
 
-  private ensureAudio(): HTMLAudioElement | null {
-    if (typeof window === 'undefined') return null;
-    if (!this.audio) {
-      this.audio = new Audio();
-      this.audio.preload = 'auto';
-      this.audio.crossOrigin = 'anonymous';
+  private ensureYouTubeAPI() {
+    if (typeof window === 'undefined') return;
+
+    if (!document.getElementById(this.ytContainerId)) {
+      const div = document.createElement('div');
+      div.id = this.ytContainerId;
+      div.style.position = 'fixed';
+      div.style.width = '1px';
+      div.style.height = '1px';
+      div.style.opacity = '0';
+      div.style.pointerEvents = 'none';
+      div.style.bottom = '0';
+      div.style.right = '0';
+      document.body.appendChild(div);
     }
-    this.audio.volume = this.muted || !this.enabled ? 0 : this.volume;
-    return this.audio;
+
+    if (this.ytPlayer) return;
+
+    const initPlayer = () => {
+      if (this.ytPlayer || !window.YT?.Player) return;
+      this.ytPlayer = new window.YT.Player(this.ytContainerId, {
+        height: '1',
+        width: '1',
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          modestbranding: 1,
+          playsinline: 1,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: () => {
+            this.ytReady = true;
+            this.applyGain();
+            if (this.pendingVideoId && this.playing && this.isLiveMode) {
+              this.loadAndPlayYT(this.pendingVideoId, this.pendingStartTime);
+            }
+          },
+        },
+      });
+    };
+
+    if (window.YT?.Player) {
+      initPlayer();
+      return;
+    }
+
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      if (prevReady) prevReady();
+      initPlayer();
+    };
+
+    if (!document.getElementById('yt-iframe-api-script')) {
+      const tag = document.createElement('script');
+      tag.id = 'yt-iframe-api-script';
+      tag.src = 'https://www.youtube.com/iframe_api';
+      document.head.appendChild(tag);
+    }
+  }
+
+  private loadAndPlayYT(videoId: string, startTime = 0) {
+    if (!this.ytPlayer || !this.ytReady) {
+      this.pendingVideoId = videoId;
+      this.pendingStartTime = startTime;
+      return;
+    }
+
+    this.applyGain();
+
+    if (this.currentVideoId === videoId) {
+      const cur = Number(this.ytPlayer.getCurrentTime?.() || 0);
+      if (Math.abs(cur - startTime) > 1.5) {
+        this.ytPlayer.seekTo(startTime, true);
+      }
+      this.ytPlayer.playVideo();
+      return;
+    }
+
+    this.currentVideoId = videoId;
+    this.ytPlayer.loadVideoById({
+      videoId,
+      startSeconds: Math.max(0, startTime),
+    });
+    this.ytPlayer.playVideo();
   }
 
   private ensureContext(): AudioContext | null {
@@ -59,9 +143,15 @@ class HybridAudioEngine {
   }
 
   private applyGain(immediate = false) {
-    if (this.audio) {
-      this.audio.volume = this.muted || !this.enabled ? 0 : this.volume;
+    if (this.ytPlayer && this.ytReady) {
+      if (this.muted || !this.enabled) {
+        this.ytPlayer.mute?.();
+      } else {
+        this.ytPlayer.unMute?.();
+        this.ytPlayer.setVolume?.(Math.round(this.volume * 100));
+      }
     }
+
     if (!this.ctx || !this.masterGain) return;
     const target =
       !this.isLiveMode && this.playing && this.enabled && !this.muted
@@ -146,42 +236,6 @@ class HybridAudioEngine {
     );
   }
 
-  private async playLiveStream(track: Track, startTime = 0) {
-    const audio = this.ensureAudio();
-    if (!audio) return;
-
-    this.stopTimer();
-    this.stopActiveOscs();
-    this.applyGain(true);
-
-    if (this.currentStreamId === track.id && audio.src) {
-      if (Math.abs(audio.currentTime - startTime) > 1.5) {
-        audio.currentTime = startTime;
-      }
-      audio.play().catch(() => {});
-      return;
-    }
-
-    this.currentStreamId = track.id;
-    audio.pause();
-
-    try {
-      const res = await fetch(`/api/stream?id=${encodeURIComponent(track.id)}`);
-      if (!res.ok) throw new Error(`Stream API ${res.status}`);
-      const data = await res.json();
-      if (!data?.audioUrl) throw new Error('No audioUrl returned');
-
-      // Guard against rapid track switching
-      if (this.currentTrack?.id !== track.id || !this.playing) return;
-
-      audio.src = data.audioUrl;
-      audio.currentTime = startTime;
-      await audio.play();
-    } catch {
-      // Fail silently in browser without breaking UI timer
-    }
-  }
-
   public start(track: Track, currentTime = 0) {
     const isLive = !track.id.startsWith('trk-');
     const changed = this.currentTrack?.id !== track.id;
@@ -191,13 +245,16 @@ class HybridAudioEngine {
     this.playing = true;
 
     if (isLive) {
-      this.playLiveStream(track, currentTime);
+      this.stopTimer();
+      this.stopActiveOscs();
+      this.applyGain(true);
+      this.ensureYouTubeAPI();
+      this.loadAndPlayYT(track.id, currentTime);
       return;
     }
 
-    // Pause HTML5 audio when switching back to ambient mock track
-    if (this.audio) {
-      this.audio.pause();
+    if (this.ytPlayer && this.ytReady) {
+      this.ytPlayer.pauseVideo?.();
     }
 
     const ctx = this.ensureContext();
@@ -221,8 +278,8 @@ class HybridAudioEngine {
 
   public pause() {
     this.playing = false;
-    if (this.audio) {
-      this.audio.pause();
+    if (this.ytPlayer && this.ytReady) {
+      this.ytPlayer.pauseVideo?.();
     }
     this.stopTimer();
     this.applyGain();
@@ -230,11 +287,9 @@ class HybridAudioEngine {
 
   public seek(time: number) {
     if (!this.currentTrack) return;
-    if (this.isLiveMode && this.audio) {
-      try {
-        this.audio.currentTime = Math.max(0, time);
-      } catch {
-        // ignore if metadata not loaded yet
+    if (this.isLiveMode) {
+      if (this.ytPlayer && this.ytReady) {
+        this.ytPlayer.seekTo?.(Math.max(0, time), true);
       }
       return;
     }
@@ -260,15 +315,16 @@ class HybridAudioEngine {
   public setEnabled(enabled: boolean) {
     this.enabled = enabled;
     if (!enabled) {
-      if (this.audio) this.audio.muted = true;
       this.stopTimer();
       this.stopActiveOscs();
       this.applyGain();
     } else if (this.playing && this.currentTrack) {
-      if (this.audio) this.audio.muted = false;
       this.applyGain();
       if (this.isLiveMode) {
-        this.playLiveStream(this.currentTrack, this.audio?.currentTime || 0);
+        this.loadAndPlayYT(
+          this.currentTrack.id,
+          Number(this.ytPlayer?.getCurrentTime?.() || 0)
+        );
       } else {
         const ctx = this.ensureContext();
         if (ctx?.state === 'suspended') {
