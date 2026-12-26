@@ -1,0 +1,6 @@
+{
+  "name": "MusickaPH",
+  "description": "Pure music. Zero noise. A sleek, responsive OPM and chill music streaming web app built as an installable PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
