@@ -1,6 +1,5 @@
 import React from 'react';
 import { Clock, Play, Shuffle, Trash2 } from 'lucide-react';
-import { getTrackById } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import type { Track } from '../types/music';
 import { formatTotalDuration } from '../utils/format';
@@ -11,6 +10,7 @@ export const PlaylistPage: React.FC = () => {
   const {
     playlists,
     selectedPlaylistId,
+    resolveTrack,
     playPlaylist,
     deletePlaylist,
     removeTrackFromPlaylist,
@@ -37,7 +37,7 @@ export const PlaylistPage: React.FC = () => {
   }
 
   const tracks = playlist.trackIds
-    .map((id) => getTrackById(id))
+    .map((id) => resolveTrack(id))
     .filter((t): t is Track => Boolean(t));
 
   const totalSeconds = tracks.reduce((sum, t) => sum + t.duration, 0);
@@ -113,11 +113,22 @@ export const PlaylistPage: React.FC = () => {
         {tracks.length === 0 ? (
           <div className="rounded-xl border border-white/[0.08] bg-[#121216] px-6 py-12 text-center">
             <p className="text-sm font-medium text-white">
-              This playlist is empty
+              {playlist.id === 'pl-liked'
+                ? 'No liked songs yet'
+                : 'This playlist is empty'}
             </p>
             <p className="mt-1 text-xs text-zinc-400">
-              Click the + button on any song to add it here.
+              {playlist.id === 'pl-liked'
+                ? 'Tap the heart icon on any live OPM track to save it here.'
+                : 'Click the + button on any song to add it here.'}
             </p>
+            <button
+              type="button"
+              onClick={() => navigateTo('explore')}
+              className="mt-4 inline-flex items-center justify-center rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-medium text-white hover:bg-[#FF2E4C] transition-colors"
+            >
+              Discover OPM
+            </button>
           </div>
         ) : (
           <>

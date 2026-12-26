@@ -15,12 +15,24 @@ import {
 import type { Playlist, RepeatMode, Track, ViewType } from '../types/music';
 import { audioEngine } from '../utils/audioEngine';
 
-const STORAGE_KEY = 'musickaph_state_v1';
+const STORAGE_KEY = 'musickaph_state_v2';
+
+const LIKED_PLAYLIST_BASE: Playlist =
+  INITIAL_PLAYLISTS.find((p) => p.id === 'pl-liked') ?? {
+    id: 'pl-liked',
+    title: 'Liked Songs',
+    description: 'Your personal collection of saved OPM tracks.',
+    cover: TRACKS[0].cover,
+    accentColor: '#E11D48',
+    trackIds: [],
+    curator: 'You',
+  };
 
 interface PersistedState {
   likedTrackIds: string[];
   recentTrackIds: string[];
   customPlaylists: Playlist[];
+  savedTracks: Record<string, Track>;
   volume: number;
   soundEnabled: boolean;
   lastTrackId: string;
@@ -31,16 +43,24 @@ function loadPersistedState(): PersistedState {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) throw new Error('empty');
     const parsed = JSON.parse(raw) as Partial<PersistedState>;
+    const savedTracks =
+      parsed.savedTracks && typeof parsed.savedTracks === 'object'
+        ? parsed.savedTracks
+        : {};
+    const likedTrackIds = Array.isArray(parsed.likedTrackIds)
+      ? parsed.likedTrackIds.filter((id) => typeof id === 'string')
+      : [];
+    const recentTrackIds = Array.isArray(parsed.recentTrackIds)
+      ? parsed.recentTrackIds.filter((id) => typeof id === 'string')
+      : [];
+    const customPlaylists = Array.isArray(parsed.customPlaylists)
+      ? parsed.customPlaylists
+      : [];
     return {
-      likedTrackIds: Array.isArray(parsed.likedTrackIds)
-        ? parsed.likedTrackIds
-        : ['trk-01', 'trk-03', 'trk-05'],
-      recentTrackIds: Array.isArray(parsed.recentTrackIds)
-        ? parsed.recentTrackIds
-        : ['trk-01', 'trk-02', 'trk-03', 'trk-04', 'trk-05', 'trk-06'],
-      customPlaylists: Array.isArray(parsed.customPlaylists)
-        ? parsed.customPlaylists
-        : [],
+      likedTrackIds,
+      recentTrackIds,
+      customPlaylists,
+      savedTracks,
       volume:
         typeof parsed.volume === 'number' &&
         parsed.volume >= 0 &&
@@ -51,22 +71,16 @@ function loadPersistedState(): PersistedState {
         typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : true,
       lastTrackId:
         typeof parsed.lastTrackId === 'string' &&
-        getTrackById(parsed.lastTrackId)
+        (savedTracks[parsed.lastTrackId] || getTrackById(parsed.lastTrackId))
           ? parsed.lastTrackId
           : TRACKS[0].id,
     };
   } catch {
     return {
-      likedTrackIds: ['trk-01', 'trk-03', 'trk-05'],
-      recentTrackIds: [
-        'trk-01',
-        'trk-02',
-        'trk-03',
-        'trk-04',
-        'trk-05',
-        'trk-06',
-      ],
+      likedTrackIds: [],
+      recentTrackIds: [],
       customPlaylists: [],
+      savedTracks: {},
       volume: 0.72,
       soundEnabled: true,
       lastTrackId: TRACKS[0].id,
@@ -119,8 +133,9 @@ interface PlayerContextValue {
   cycleRepeat: () => void;
   toggleSound: () => void;
 
-  toggleLike: (trackId: string) => void;
+  toggleLike: (trackId: string, track?: Track) => void;
   isLiked: (trackId: string) => boolean;
+  resolveTrack: (trackId: string) => Track | undefined;
   addToQueue: (track: Track) => void;
   playNextInQueue: (track: Track) => void;
   removeFromQueue: (trackId: string) => void;
@@ -128,7 +143,7 @@ interface PlayerContextValue {
 
   createPlaylist: (title: string, description?: string) => Playlist;
   deletePlaylist: (playlistId: string) => void;
-  addTrackToPlaylist: (playlistId: string, trackId: string) => void;
+  addTrackToPlaylist: (playlistId: string, trackId: string, track?: Track) => void;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => void;
 
   navigateTo: (view: ViewType) => void;
@@ -151,7 +166,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   const initial = useMemo(() => loadPersistedState(), []);
 
   const [currentTrack, setCurrentTrack] = useState<Track>(
-    () => getTrackById(initial.lastTrackId) ?? TRACKS[0]
+    () =>
+      initial.savedTracks[initial.lastTrackId] ??
+      getTrackById(initial.lastTrackId) ??
+      TRACKS[0]
   );
   const [queue, setQueueState] = useState<Track[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -170,6 +188,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   );
   const [customPlaylists, setCustomPlaylists] = useState<Playlist[]>(
     initial.customPlaylists
+  );
+  const [savedTracks, setSavedTracks] = useState<Record<string, Track>>(
+    initial.savedTracks
   );
 
   const [activeView, setActiveView] = useState<ViewType>('home');
@@ -223,13 +244,27 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     }, 2400);
   }, []);
 
-  // Build unified playlists (with Liked Songs always synchronized)
+  // Build unified playlists (Liked Songs + user custom playlists only — zero mock editorial playlists)
   const playlists = useMemo<Playlist[]>(() => {
-    const editorial = INITIAL_PLAYLISTS.map((pl) =>
-      pl.id === 'pl-liked' ? { ...pl, trackIds: likedTrackIds } : pl
-    );
-    return [...editorial, ...customPlaylists];
+    const likedPl: Playlist = {
+      ...LIKED_PLAYLIST_BASE,
+      trackIds: likedTrackIds,
+    };
+    return [likedPl, ...customPlaylists];
   }, [likedTrackIds, customPlaylists]);
+
+  const resolveTrack = useCallback(
+    (trackId: string): Track | undefined => {
+      return (
+        savedTracks[trackId] ??
+        (currentTrack.id === trackId ? currentTrack : undefined) ??
+        (addToPlaylistTrack?.id === trackId ? addToPlaylistTrack : undefined) ??
+        queue.find((t) => t.id === trackId) ??
+        getTrackById(trackId)
+      );
+    },
+    [savedTracks, currentTrack, addToPlaylistTrack, queue]
+  );
 
   // Persist user preferences & library to localStorage
   useEffect(() => {
@@ -238,6 +273,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
         likedTrackIds,
         recentTrackIds,
         customPlaylists,
+        savedTracks,
         volume,
         soundEnabled,
         lastTrackId: currentTrack.id,
@@ -250,6 +286,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     likedTrackIds,
     recentTrackIds,
     customPlaylists,
+    savedTracks,
     volume,
     soundEnabled,
     currentTrack.id,
@@ -409,7 +446,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       const pl = playlists.find((p) => p.id === playlistId);
       if (!pl) return;
       const tracks = pl.trackIds
-        .map((id) => getTrackById(id))
+        .map((id) => resolveTrack(id))
         .filter((t): t is Track => Boolean(t));
       if (tracks.length === 0) {
         showToast('This playlist is empty');
@@ -424,7 +461,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       pushRecent(chosen.id);
       setIsPlaying(true);
     },
-    [playlists, pushRecent, showToast]
+    [playlists, resolveTrack, pushRecent, showToast]
   );
 
   const togglePlayPause = useCallback(() => {
@@ -479,8 +516,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [showToast]);
 
   const toggleLike = useCallback(
-    (trackId: string) => {
-      const track = getTrackById(trackId);
+    (trackId: string, explicitTrack?: Track) => {
+      const track = explicitTrack ?? resolveTrack(trackId);
       setLikedTrackIds((prev) => {
         const exists = prev.includes(trackId);
         if (exists) {
@@ -489,13 +526,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
           );
           return prev.filter((id) => id !== trackId);
         }
+        if (track) {
+          setSavedTracks((cur) => ({ ...cur, [trackId]: track }));
+        }
         showToast(
           track ? `Saved "${track.title}" to Liked Songs` : 'Saved to Liked Songs'
         );
         return [trackId, ...prev];
       });
     },
-    [showToast]
+    [resolveTrack, showToast]
   );
 
   const isLiked = useCallback(
@@ -579,9 +619,13 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const addTrackToPlaylist = useCallback(
-    (playlistId: string, trackId: string) => {
+    (playlistId: string, trackId: string, explicitTrack?: Track) => {
+      const trackObj = explicitTrack ?? resolveTrack(trackId);
+      if (trackObj) {
+        setSavedTracks((cur) => ({ ...cur, [trackId]: trackObj }));
+      }
       if (playlistId === 'pl-liked') {
-        if (!likedTrackIds.includes(trackId)) toggleLike(trackId);
+        if (!likedTrackIds.includes(trackId)) toggleLike(trackId, trackObj);
         return;
       }
       const pl = customPlaylists.find((p) => p.id === playlistId);
@@ -597,7 +641,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       );
       showToast(`Added to "${pl.title}"`);
     },
-    [customPlaylists, likedTrackIds, toggleLike, showToast]
+    [customPlaylists, likedTrackIds, resolveTrack, toggleLike, showToast]
   );
 
   const removeTrackFromPlaylist = useCallback(
@@ -782,6 +826,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     toggleSound,
     toggleLike,
     isLiked,
+    resolveTrack,
     addToQueue,
     playNextInQueue,
     removeFromQueue,

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Play, Search, X } from 'lucide-react';
-import { ARTISTS, EXPLORE_MOODS, TRACKS } from '../data/catalog';
+import { EXPLORE_MOODS } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import type { SearchFilter, Track } from '../types/music';
 import { ArtworkImage } from '../components/ArtworkImage';
@@ -13,25 +13,102 @@ const FILTERS: { id: SearchFilter; label: string }[] = [
   { id: 'playlists', label: 'Playlists' },
 ];
 
+const MOOD_QUERIES: Record<string, string> = {
+  opm: 'OPM essentials hits',
+  'late-night': 'OPM late night chill',
+  acoustic: 'OPM acoustic songs',
+  lofi: 'OPM lofi chill',
+  rnb: 'OPM R&B soul',
+  chill: 'OPM indie chill',
+};
+
+const DEFAULT_QUERY = 'OPM trending 2026';
+
+interface LiveSearchItem {
+  id?: string | number;
+  title?: string;
+  artist?: string;
+  durationSec?: number;
+  cover?: string;
+}
+
+function mapApiTrack(t: LiveSearchItem, index: number): Track | null {
+  if (!t || (!t.id && !t.title)) return null;
+  return {
+    id: String(t.id ?? `live-${index}-${t.title}`),
+    title: t.title || 'Untitled Track',
+    artist: t.artist || 'Unknown Artist',
+    artistId: 'live',
+    album: 'MusickaPH Live',
+    duration: t.durationSec || 180,
+    cover: t.cover || '',
+    accentColor: '#E11D48',
+    genre: 'OPM',
+    mood: 'Live',
+    year: new Date().getFullYear(),
+    plays: 'Live',
+    bpm: 78,
+    keyChordFreqs: [],
+    lyrics: [],
+  };
+}
+
 export const SearchPage: React.FC = () => {
   const {
     searchQuery,
     setSearchQuery,
+    queue,
     playlists,
     playPlaylist,
     openPlaylist,
-    openArtist,
   } = usePlayer();
   const [activeFilter, setActiveFilter] = useState<SearchFilter>('all');
+  const [defaultLiveTracks, setDefaultLiveTracks] = useState<Track[]>([]);
   const [liveTracks, setLiveTracks] = useState<Track[]>([]);
   const [isSearchingLive, setIsSearchingLive] = useState(false);
+  const [isLoadingDefault, setIsLoadingDefault] = useState(true);
+  const [searchError, setSearchError] = useState(false);
 
-  const q = searchQuery.trim().toLowerCase();
+  const trimmedQuery = searchQuery.trim();
+  const q = trimmedQuery.toLowerCase();
 
-  // Debounced live search via /api/search
+  // Load default live OPM tracks when search input is empty
   useEffect(() => {
-    const query = searchQuery.trim();
-    if (!query || query.length < 2) {
+    const controller = new AbortController();
+
+    const loadDefault = async () => {
+      setIsLoadingDefault(true);
+      setSearchError(false);
+      try {
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(DEFAULT_QUERY)}`,
+          { signal: controller.signal }
+        );
+        if (!res.ok) throw new Error('Live search unavailable');
+        const data = await res.json();
+        const mapped = Array.isArray(data.tracks)
+          ? (data.tracks as LiveSearchItem[])
+              .map((t, idx) => mapApiTrack(t, idx))
+              .filter((t): t is Track => Boolean(t))
+          : [];
+        setDefaultLiveTracks(mapped);
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
+          setDefaultLiveTracks([]);
+          setSearchError(true);
+        }
+      } finally {
+        setIsLoadingDefault(false);
+      }
+    };
+
+    loadDefault();
+    return () => controller.abort();
+  }, []);
+
+  // Debounced live search via /api/search when user enters a query
+  useEffect(() => {
+    if (!trimmedQuery || trimmedQuery.length < 2) {
       setLiveTracks([]);
       setIsSearchingLive(false);
       return;
@@ -40,71 +117,73 @@ export const SearchPage: React.FC = () => {
     const controller = new AbortController();
     const timer = window.setTimeout(async () => {
       setIsSearchingLive(true);
+      setSearchError(false);
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(query)}`, {
-          signal: controller.signal,
-        });
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(trimmedQuery)}`,
+          { signal: controller.signal }
+        );
         if (!res.ok) throw new Error('Live search unavailable');
         const data = await res.json();
-        if (Array.isArray(data.tracks)) {
-          const mapped: Track[] = data.tracks.map((t: any) => ({
-            id: t.id,
-            title: t.title,
-            artist: t.artist,
-            artistId: 'live',
-            album: 'MusickaPH Live',
-            duration: t.durationSec || 180,
-            cover: t.cover || TRACKS[0].cover,
-            accentColor: '#E11D48',
-            genre: 'OPM / Stream',
-            mood: 'Live',
-            year: new Date().getFullYear(),
-            plays: 'Live',
-            lyrics: [],
-          }));
-          setLiveTracks(mapped);
-        }
-      } catch (err: any) {
-        if (err.name !== 'AbortError') {
+        const mapped = Array.isArray(data.tracks)
+          ? (data.tracks as LiveSearchItem[])
+              .map((t, idx) => mapApiTrack(t, idx))
+              .filter((t): t is Track => Boolean(t))
+          : [];
+        setLiveTracks(mapped);
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name !== 'AbortError') {
           setLiveTracks([]);
+          setSearchError(true);
         }
       } finally {
         setIsSearchingLive(false);
       }
-    }, 400);
+    }, 350);
 
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [searchQuery]);
+  }, [trimmedQuery]);
 
-  const matchingTracks = useMemo(() => {
-    if (!q) return TRACKS;
-    if (liveTracks.length > 0) return liveTracks;
-    return TRACKS.filter(
-      (t) =>
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q) ||
-        t.album.toLowerCase().includes(q) ||
-        t.genre.toLowerCase().includes(q) ||
-        t.mood.toLowerCase().includes(q)
-    );
-  }, [q, liveTracks]);
+  // Fallback to live queue items only if default API fetch hasn't returned yet
+  const fallbackLiveQueue = useMemo(
+    () => queue.filter((t) => !t.id.startsWith('trk-')),
+    [queue]
+  );
 
+  const activeTracks = useMemo(() => {
+    if (trimmedQuery.length >= 2) return liveTracks;
+    if (defaultLiveTracks.length > 0) return defaultLiveTracks;
+    return fallbackLiveQueue;
+  }, [trimmedQuery, liveTracks, defaultLiveTracks, fallbackLiveQueue]);
+
+  // Derive real unique artists directly from active live tracks
   const matchingArtists = useMemo(() => {
-    if (!q) return ARTISTS;
-    return ARTISTS.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.genre.toLowerCase().includes(q) ||
-        a.origin.toLowerCase().includes(q)
-    );
-  }, [q]);
+    const seen = new Set<string>();
+    const list: { name: string; cover: string; accentColor: string }[] = [];
+    for (const track of activeTracks) {
+      const name = track.artist.trim();
+      const key = name.toLowerCase();
+      if (!name || key === 'unknown artist' || seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        name,
+        cover: track.cover,
+        accentColor: track.accentColor,
+      });
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [activeTracks]);
 
   const matchingPlaylists = useMemo(() => {
-    if (!q) return playlists;
-    return playlists.filter(
+    const userPlaylists = playlists.filter(
+      (p) => p.isCustom || (p.id === 'pl-liked' && p.trackIds.length > 0)
+    );
+    if (!q) return userPlaylists;
+    return userPlaylists.filter(
       (p) =>
         p.title.toLowerCase().includes(q) ||
         p.description.toLowerCase().includes(q) ||
@@ -116,8 +195,12 @@ export const SearchPage: React.FC = () => {
   const showArtists = activeFilter === 'all' || activeFilter === 'artists';
   const showPlaylists = activeFilter === 'all' || activeFilter === 'playlists';
 
+  const isLoading =
+    (trimmedQuery.length >= 2 && isSearchingLive) ||
+    (trimmedQuery.length < 2 && isLoadingDefault && activeTracks.length === 0);
+
   const hasAnyResults =
-    (showSongs && matchingTracks.length > 0) ||
+    (showSongs && activeTracks.length > 0) ||
     (showArtists && matchingArtists.length > 0) ||
     (showPlaylists && matchingPlaylists.length > 0);
 
@@ -171,34 +254,62 @@ export const SearchPage: React.FC = () => {
         </div>
       </section>
 
-      {!q && activeFilter === 'all' && (
-        <section>
-          <h2 className="text-sm font-semibold text-zinc-300 mb-3">
-            Quick Search
-          </h2>
-          <div className="flex flex-wrap gap-2">
-            {EXPLORE_MOODS.map((m) => (
+      <section>
+        <h2 className="text-sm font-semibold text-zinc-300 mb-3">
+          Quick Search
+        </h2>
+        <div className="flex flex-wrap gap-2">
+          {EXPLORE_MOODS.map((m) => {
+            const moodQuery = MOOD_QUERIES[m.id] ?? `OPM ${m.label}`;
+            const isSelected =
+              trimmedQuery.toLowerCase() === moodQuery.toLowerCase();
+            return (
               <button
                 key={m.id}
                 type="button"
-                onClick={() => setSearchQuery(m.label.split(' ')[0])}
-                className="rounded-lg border border-white/[0.08] bg-[#121216] px-3 py-1.5 text-xs text-zinc-300 hover:border-[#E11D48]/50 hover:text-white transition-colors"
+                onClick={() => setSearchQuery(moodQuery)}
+                className={`rounded-lg border px-3 py-1.5 text-xs transition-colors ${
+                  isSelected
+                    ? 'border-[#E11D48] bg-[#E11D48]/15 text-white'
+                    : 'border-white/[0.08] bg-[#121216] text-zinc-300 hover:border-[#E11D48]/50 hover:text-white'
+                }`}
               >
                 {m.label}
               </button>
-            ))}
-          </div>
-        </section>
-      )}
+            );
+          })}
+        </div>
+      </section>
 
-      {!hasAnyResults ? (
+      {isLoading ? (
+        <div className="space-y-2">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={`search-skel-${idx}`}
+              className="flex items-center gap-3 rounded-lg bg-[#121216] border border-white/[0.06] px-3 py-2.5 animate-pulse"
+            >
+              <div className="h-10 w-10 rounded-md bg-[#1f1f26] shrink-0" />
+              <div className="flex-1 space-y-2">
+                <div className="h-3.5 w-1/3 rounded bg-[#1f1f26]" />
+                <div className="h-3 w-1/4 rounded bg-[#18181D]" />
+              </div>
+              <div className="h-3 w-10 rounded bg-[#18181D]" />
+            </div>
+          ))}
+        </div>
+      ) : !hasAnyResults ? (
         <div className="rounded-2xl border border-white/[0.08] bg-[#121216] px-6 py-14 text-center">
           <p className="text-base font-semibold text-white">
-            No results found for &ldquo;{searchQuery}&rdquo;
+            {searchError
+              ? 'Unable to load live OPM tracks right now'
+              : trimmedQuery
+                ? `No results found for “${searchQuery}”`
+                : 'No live tracks available'}
           </p>
           <p className="mt-1.5 text-xs text-zinc-400">
-            Try searching for &ldquo;OPM&rdquo;, &ldquo;Ulan&rdquo;,
-            &ldquo;Kael&rdquo;, or &ldquo;Acoustic&rdquo;.
+            {searchError
+              ? 'Please check your connection and try again.'
+              : 'Try a Quick Search mood above or search for another OPM artist.'}
           </p>
           <button
             type="button"
@@ -213,26 +324,26 @@ export const SearchPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-9">
-          {showSongs && matchingTracks.length > 0 && (
+          {showSongs && activeTracks.length > 0 && (
             <section>
               <div className="flex items-center gap-2 mb-3">
-                <h2 className="text-lg font-bold text-white">Songs</h2>
-                {liveTracks.length > 0 && (
-                  <span className="rounded-full bg-[#E11D48]/15 border border-[#E11D48]/40 px-2 py-0.5 text-[10px] font-semibold text-[#FDA4AF]">
-                    LIVE
-                  </span>
-                )}
+                <h2 className="text-lg font-bold text-white">
+                  {trimmedQuery.length >= 2 ? 'Songs' : 'Trending OPM'}
+                </h2>
+                <span className="rounded-full bg-[#E11D48]/15 border border-[#E11D48]/40 px-2 py-0.5 text-[10px] font-semibold text-[#FDA4AF]">
+                  LIVE
+                </span>
               </div>
               <div className="space-y-1">
-                {(activeFilter === 'all' && !q
-                  ? matchingTracks.slice(0, 6)
-                  : matchingTracks
+                {(activeFilter === 'all' && trimmedQuery.length < 2
+                  ? activeTracks.slice(0, 10)
+                  : activeTracks
                 ).map((track, idx) => (
                   <TrackRow
                     key={track.id}
                     track={track}
                     index={idx}
-                    queueContext={matchingTracks}
+                    queueContext={activeTracks}
                   />
                 ))}
               </div>
@@ -245,9 +356,9 @@ export const SearchPage: React.FC = () => {
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
                 {matchingArtists.map((artist) => (
                   <button
-                    key={artist.id}
+                    key={artist.name}
                     type="button"
-                    onClick={() => openArtist(artist.id)}
+                    onClick={() => setSearchQuery(artist.name)}
                     className="group flex flex-col items-center text-center rounded-xl bg-[#121216] border border-white/[0.06] p-3.5 hover:bg-[#18181D] transition-colors"
                   >
                     <div className="aspect-square w-full max-w-[120px] overflow-hidden rounded-full border border-white/10 mb-3">
@@ -262,7 +373,7 @@ export const SearchPage: React.FC = () => {
                       {artist.name}
                     </span>
                     <span className="text-xs text-zinc-400 mt-0.5">
-                      {artist.genre}
+                      OPM Artist
                     </span>
                   </button>
                 ))}
@@ -272,7 +383,9 @@ export const SearchPage: React.FC = () => {
 
           {showPlaylists && matchingPlaylists.length > 0 && (
             <section>
-              <h2 className="text-lg font-bold text-white mb-4">Playlists</h2>
+              <h2 className="text-lg font-bold text-white mb-4">
+                Your Playlists
+              </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {matchingPlaylists.map((pl) => (
                   <div

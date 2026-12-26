@@ -161,7 +161,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
 
         <button
           type="button"
-          onClick={() => toggleLike(track.id)}
+          onClick={() => toggleLike(track.id, track)}
           className={`flex h-8 w-8 items-center justify-center rounded-md transition-all ${
             liked
               ? 'text-[#E11D48] opacity-100'
