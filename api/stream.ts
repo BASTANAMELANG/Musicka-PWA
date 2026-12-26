@@ -1,44 +1,73 @@
 // api/stream.ts
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
-const INVIDIOUS_INSTANCES = [
-  'https://inv.nadeko.net',
-  'https://invidious.nerdvpn.de',
-  'https://yewtu.be',
+const CLIENTS = [
+  {
+    name: 'IOS',
+    userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
+    context: {
+      client: {
+        clientName: 'IOS',
+        clientVersion: '19.29.1',
+        deviceMake: 'Apple',
+        deviceModel: 'iPhone16,2',
+        hl: 'en',
+        gl: 'PH',
+      },
+    },
+  },
+  {
+    name: 'ANDROID_VR',
+    userAgent: 'com.google.android.apps.youtube.vr.oculus/1.56.21 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
+    context: {
+      client: {
+        clientName: 'ANDROID_VR',
+        clientVersion: '1.56.21',
+        deviceMake: 'Oculus',
+        deviceModel: 'Quest 3',
+        androidSdkVersion: 32,
+        hl: 'en',
+        gl: 'PH',
+      },
+    },
+  },
+  {
+    name: 'TV_EMBED',
+    userAgent: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
+    context: {
+      client: {
+        clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+        clientVersion: '2.0',
+        hl: 'en',
+        gl: 'PH',
+      },
+      thirdParty: { embedUrl: 'https://www.youtube.com' },
+    },
+  },
 ];
 
-const PIPED_INSTANCES = [
-  'https://pipedapi.kavin.rocks',
-  'https://pipedapi.adminforge.de',
-  'https://pipedapi.in.projectsegfau.lt',
-];
-
-async function tryInnerTube(id: string) {
+async function tryInnerTubeClient(id: string, clientCfg: (typeof CLIENTS)[number]) {
   const res = await fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'User-Agent': 'com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip',
+      'User-Agent': clientCfg.userAgent,
     },
     body: JSON.stringify({
       videoId: id,
-      context: {
-        client: {
-          clientName: 'ANDROID',
-          clientVersion: '19.09.37',
-          androidSdkVersion: 30,
-          hl: 'en',
-          gl: 'PH',
-        },
-      },
+      context: clientCfg.context,
     }),
     signal: AbortSignal.timeout(4500),
   });
 
-  if (!res.ok) throw new Error(`InnerTube ${res.status}`);
+  if (!res.ok) throw new Error(`${clientCfg.name}: HTTP ${res.status}`);
   const data = await res.json();
-  const formats: any[] = data?.streamingData?.adaptiveFormats || [];
 
+  if (data?.playabilityStatus?.status !== 'OK') {
+    throw new Error(`${clientCfg.name}: ${data?.playabilityStatus?.status} - ${data?.playabilityStatus?.reason || 'blocked'}`);
+  }
+
+  const formats: any[] = data?.streamingData?.adaptiveFormats || [];
   const audio = formats
     .filter((f) => String(f.mimeType || '').startsWith('audio/') && f.url)
     .sort((a, b) => {
@@ -48,7 +77,9 @@ async function tryInnerTube(id: string) {
       return (b.bitrate || 0) - (a.bitrate || 0);
     })[0];
 
-  if (!audio?.url) throw new Error('InnerTube: no direct audio URL');
+  if (!audio?.url) {
+    throw new Error(`${clientCfg.name}: no direct audio url`);
+  }
 
   return {
     id,
@@ -58,72 +89,8 @@ async function tryInnerTube(id: string) {
     audioUrl: audio.url,
     mimeType: String(audio.mimeType).split(';')[0] || 'audio/mp4',
     bitrate: audio.bitrate || 0,
-    source: 'innertube',
+    source: clientCfg.name,
   };
-}
-
-async function tryInvidious(id: string) {
-  for (const instance of INVIDIOUS_INSTANCES) {
-    try {
-      const res = await fetch(`${instance}/api/v1/videos/${encodeURIComponent(id)}`, {
-        signal: AbortSignal.timeout(3500),
-      });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const formats: any[] = data?.adaptiveFormats || [];
-      const audio = formats
-        .filter((f) => String(f.type || '').startsWith('audio/') && f.url)
-        .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
-
-      if (audio?.url) {
-        return {
-          id,
-          title: data?.title || '',
-          uploader: data?.author || '',
-          duration: data?.lengthSeconds || 0,
-          audioUrl: audio.url,
-          mimeType: String(audio.type).split(';')[0] || 'audio/mp4',
-          bitrate: audio.bitrate || 0,
-          source: instance,
-        };
-      }
-    } catch {
-      continue;
-    }
-  }
-  throw new Error('Invidious failed');
-}
-
-async function tryPiped(id: string) {
-  for (const instance of PIPED_INSTANCES) {
-    try {
-      const res = await fetch(`${instance}/streams/${encodeURIComponent(id)}`, {
-        headers: { 'User-Agent': 'MusickaPH-PWA/1.0' },
-        signal: AbortSignal.timeout(3500),
-      });
-      if (!res.ok) continue;
-      const data = await res.json();
-      const audio = (data?.audioStreams || [])
-        .filter((s: any) => s.url)
-        .sort((a: any, b: any) => (b.bitrate || 0) - (a.bitrate || 0))[0];
-
-      if (audio?.url) {
-        return {
-          id,
-          title: data?.title || '',
-          uploader: data?.uploader || '',
-          duration: data?.duration || 0,
-          audioUrl: audio.url,
-          mimeType: audio.mimeType || 'audio/mp4',
-          bitrate: audio.bitrate || 0,
-          source: instance,
-        };
-      }
-    } catch {
-      continue;
-    }
-  }
-  throw new Error('Piped failed');
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -136,24 +103,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(400).json({ error: 'Missing query parameter ?id=' });
   }
 
-  try {
-    const result = await tryInnerTube(id);
-    return res.status(200).json(result);
-  } catch {
-    // Fallback to Invidious, then Piped
+  const errors: string[] = [];
+
+  for (const clientCfg of CLIENTS) {
+    try {
+      const result = await tryInnerTubeClient(id, clientCfg);
+      return res.status(200).json(result);
+    } catch (err: any) {
+      errors.push(err?.message || `${clientCfg.name} failed`);
+    }
   }
 
-  try {
-    const result = await tryInvidious(id);
-    return res.status(200).json(result);
-  } catch {
-    // Fallback to Piped
-  }
-
-  try {
-    const result = await tryPiped(id);
-    return res.status(200).json(result);
-  } catch (err: any) {
-    return res.status(502).json({ error: err?.message || 'All audio sources failed' });
-  }
+  return res.status(502).json({
+    error: 'All InnerTube clients failed',
+    details: errors,
+  });
 }
