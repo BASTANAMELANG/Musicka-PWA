@@ -644,6 +644,66 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, [isPlaying, currentTrack]);
 
+  // Lock screen & notification controls (Media Session API)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+      return;
+    }
+
+    const session = navigator.mediaSession;
+    try {
+      const artworkUrl = currentTrack.cover.startsWith('http')
+        ? currentTrack.cover
+        : new URL(currentTrack.cover, window.location.origin).href;
+
+      session.metadata = new MediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artwork: [
+          {
+            src: artworkUrl,
+            sizes: '512x512',
+            type: 'image/png',
+          },
+        ],
+      });
+    } catch {
+      // ignore invalid artwork URL or unsupported MediaMetadata environments
+    }
+
+    try {
+      session.setActionHandler('play', () => setIsPlaying(true));
+      session.setActionHandler('pause', () => setIsPlaying(false));
+      session.setActionHandler('previoustrack', () => playPrevious());
+      session.setActionHandler('nexttrack', () => playNext());
+    } catch {
+      // ignore unsupported action handlers
+    }
+
+    return () => {
+      try {
+        session.setActionHandler('play', null);
+        session.setActionHandler('pause', null);
+        session.setActionHandler('previoustrack', null);
+        session.setActionHandler('nexttrack', null);
+      } catch {
+        // ignore cleanup errors
+      }
+    };
+  }, [currentTrack, playNext, playPrevious]);
+
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) {
+      return;
+    }
+    try {
+      navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
+    } catch {
+      // ignore
+    }
+  }, [isPlaying]);
+
   const value: PlayerContextValue = {
     currentTrack,
     isPlaying,

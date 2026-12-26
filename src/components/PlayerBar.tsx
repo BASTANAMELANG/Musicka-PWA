@@ -50,6 +50,7 @@ export const PlayerBar: React.FC = () => {
   const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
   const liked = isLiked(currentTrack.id);
   const effectiveVolume = isMuted ? 0 : volume;
+  const isLiveTrack = !currentTrack.id.startsWith('trk-');
 
   const seekFromClientX = (clientX: number) => {
     const el = progressRef.current;
@@ -71,6 +72,16 @@ export const PlayerBar: React.FC = () => {
     <>
       {/* Desktop Sticky Bottom Player Bar */}
       <footer className="hidden md:block relative z-30 shrink-0 bg-[#09090B]/92 backdrop-blur-md border-t border-white/[0.08]">
+        {/* Dynamic ambient glow behind bottom player bar */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -top-14 left-0 right-0 h-20 blur-2xl -z-10 transition-opacity duration-700 ${
+            isPlaying ? 'ambient-glow-active opacity-80' : 'opacity-0'
+          }`}
+          style={{
+            background: `radial-gradient(ellipse at 50% 100%, ${currentTrack.accentColor}4D 0%, rgba(225,29,72,0.16) 40%, transparent 72%)`,
+          }}
+        />
         {/* Ultra-thin 2px Crimson Red seekable progress bar across very top edge */}
         <div
           ref={progressRef}
@@ -126,20 +137,33 @@ export const PlayerBar: React.FC = () => {
             </button>
 
             <div className="min-w-0">
-              <button
-                type="button"
-                onClick={() => setLyricsOpen(true)}
-                className="block max-w-full truncate text-sm font-medium text-white hover:underline text-left focus-visible:outline-none"
-              >
-                {currentTrack.title}
-              </button>
-              <button
-                type="button"
-                onClick={() => openArtist(currentTrack.artistId)}
-                className="block max-w-full truncate text-xs text-zinc-400 hover:text-zinc-200 hover:underline text-left transition-colors focus-visible:outline-none"
-              >
-                {currentTrack.artist}
-              </button>
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setLyricsOpen(true)}
+                  className="block max-w-full truncate text-sm font-medium text-white hover:underline text-left focus-visible:outline-none"
+                >
+                  {currentTrack.title}
+                </button>
+                {isLiveTrack && (
+                  <span className="shrink-0 rounded-full bg-[#E11D48]/15 border border-[#E11D48]/40 px-1.5 py-[1px] text-[9px] font-semibold tracking-wider text-[#FF2E4C] uppercase leading-tight">
+                    LIVE
+                  </span>
+                )}
+              </div>
+              {currentTrack.artistId === 'live' ? (
+                <p className="block max-w-full truncate text-xs text-zinc-400">
+                  {currentTrack.artist}
+                </p>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openArtist(currentTrack.artistId)}
+                  className="block max-w-full truncate text-xs text-zinc-400 hover:text-zinc-200 hover:underline text-left transition-colors focus-visible:outline-none"
+                >
+                  {currentTrack.artist}
+                </button>
+              )}
             </div>
 
             <button
@@ -300,6 +324,15 @@ export const PlayerBar: React.FC = () => {
 
       {/* Mobile Mini-Player docked snugly above Bottom Nav */}
       <div className="md:hidden fixed bottom-16 left-0 right-0 z-30 border-t border-white/[0.08] bg-[#121216]/95 backdrop-blur-md">
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -top-8 left-0 right-0 h-10 blur-xl -z-10 transition-opacity duration-700 ${
+            isPlaying ? 'ambient-glow-active opacity-75' : 'opacity-0'
+          }`}
+          style={{
+            background: `radial-gradient(ellipse at 50% 100%, ${currentTrack.accentColor}4D 0%, transparent 72%)`,
+          }}
+        />
         <div className="w-full h-[2px] bg-white/[0.08]">
           <div
             className="h-full bg-[#E11D48]"
@@ -321,9 +354,16 @@ export const PlayerBar: React.FC = () => {
               loading="eager"
             />
             <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-white">
-                {currentTrack.title}
-              </p>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <p className="truncate text-sm font-medium text-white">
+                  {currentTrack.title}
+                </p>
+                {isLiveTrack && (
+                  <span className="shrink-0 rounded-full bg-[#E11D48]/15 border border-[#E11D48]/40 px-1.5 py-[1px] text-[8px] font-semibold tracking-wider text-[#FF2E4C] uppercase leading-tight">
+                    LIVE
+                  </span>
+                )}
+              </div>
               <p className="truncate text-xs text-zinc-400">
                 {currentTrack.artist}
               </p>

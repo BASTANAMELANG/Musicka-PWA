@@ -1,17 +1,56 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pause, Play } from 'lucide-react';
-import { ARTISTS, TRACKS, getTrackById } from '../data/catalog';
+import { ARTISTS, TRACKS } from '../data/catalog';
 import { usePlayer } from '../context/PlayerContext';
 import type { Track } from '../types/music';
 import { getGreeting } from '../utils/format';
 import { ArtworkImage } from '../components/ArtworkImage';
 import { EqualizerBars } from '../components/EqualizerBars';
 
+interface LiveSearchItem {
+  id?: string | number;
+  title?: string;
+  artist?: string;
+  durationSec?: number;
+  cover?: string;
+}
+
+function mapApiTrack(t: LiveSearchItem, index: number): Track | null {
+  if (!t || (!t.id && !t.title)) return null;
+  return {
+    id: String(t.id ?? `live-${index}-${t.title}`),
+    title: t.title || 'Untitled Track',
+    artist: t.artist || 'Unknown Artist',
+    duration: t.durationSec || 180,
+    cover: t.cover || TRACKS[index % TRACKS.length].cover,
+    artistId: 'live',
+    album: 'MusickaPH Live',
+    accentColor: '#E11D48',
+    genre: 'OPM',
+    mood: 'Live',
+    year: 2026,
+    plays: 'Live',
+    lyrics: [],
+    bpm: 78,
+    keyChordFreqs: [],
+  };
+}
+
+function extractTracks(payload: unknown): LiveSearchItem[] {
+  if (Array.isArray(payload)) return payload as LiveSearchItem[];
+  if (payload && typeof payload === 'object') {
+    const obj = payload as Record<string, unknown>;
+    for (const key of ['tracks', 'results', 'items', 'data']) {
+      if (Array.isArray(obj[key])) return obj[key] as LiveSearchItem[];
+    }
+  }
+  return [];
+}
+
 export const HomePage: React.FC = () => {
   const {
     currentTrack,
     isPlaying,
-    recentTrackIds,
     playlists,
     playTrack,
     playPlaylist,
@@ -20,84 +59,161 @@ export const HomePage: React.FC = () => {
     navigateTo,
   } = usePlayer();
 
-  const recentTracks = recentTrackIds
-    .map((id) => getTrackById(id))
-    .filter((t): t is Track => Boolean(t))
-    .slice(0, 6);
+  const [quickTracks, setQuickTracks] = useState<Track[]>([]);
+  const [trendingTracks, setTrendingTracks] = useState<Track[]>([]);
+  const [isLoadingQuick, setIsLoadingQuick] = useState(true);
+  const [isLoadingTrending, setIsLoadingTrending] = useState(true);
 
-  const trendingTracks = TRACKS.slice(0, 6);
-  const editorialPlaylists = playlists.filter((p) => !p.isCustom && p.id !== 'pl-liked');
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadLiveHome = async () => {
+      try {
+        const res = await fetch('/api/search?q=OPM+hits+2026');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const mapped = extractTracks(json)
+          .map((item, i) => mapApiTrack(item, i))
+          .filter((t): t is Track => Boolean(t));
+        if (!cancelled) {
+          setQuickTracks(mapped.length > 0 ? mapped.slice(0, 6) : TRACKS.slice(0, 6));
+        }
+      } catch {
+        if (!cancelled) {
+          setQuickTracks(TRACKS.slice(0, 6));
+        }
+      } finally {
+        if (!cancelled) setIsLoadingQuick(false);
+      }
+    };
+
+    const loadTrending = async () => {
+      try {
+        const res = await fetch('/api/search?q=Trending+OPM+Philippines');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const mapped = extractTracks(json)
+          .map((item, i) => mapApiTrack(item, i))
+          .filter((t): t is Track => Boolean(t));
+        if (!cancelled) {
+          setTrendingTracks(mapped.length > 0 ? mapped.slice(0, 6) : TRACKS.slice(0, 6));
+        }
+      } catch {
+        if (!cancelled) {
+          setTrendingTracks(TRACKS.slice(0, 6));
+        }
+      } finally {
+        if (!cancelled) setIsLoadingTrending(false);
+      }
+    };
+
+    loadLiveHome();
+    loadTrending();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const editorialPlaylists = playlists.filter(
+    (p) => !p.isCustom && p.id !== 'pl-liked'
+  );
 
   return (
     <div className="space-y-10 pb-8">
-      {/* Greeting header */}
-      <section>
-        <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
-          {getGreeting()}
-        </h1>
-        <p className="mt-1.5 text-sm text-zinc-400">
-          Pure music. Zero noise. Pick up where you left off.
-        </p>
+      {/* Greeting header with dynamic pulsing ambient glow */}
+      <section className="relative">
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute -top-10 -left-8 -right-8 h-64 rounded-full blur-3xl transition-opacity duration-700 ${
+            isPlaying ? 'ambient-glow-active opacity-75' : 'opacity-20'
+          }`}
+          style={{
+            background: `radial-gradient(ellipse at 30% 40%, ${currentTrack.accentColor}40 0%, rgba(225,29,72,0.12) 45%, transparent 75%)`,
+          }}
+        />
 
-        {/* Quick-access grid */}
-        <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {recentTracks.map((track) => {
-            const isCurrent = currentTrack.id === track.id;
-            return (
-              <div
-                key={track.id}
-                onClick={() => playTrack(track, TRACKS)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    playTrack(track, TRACKS);
-                  }
-                }}
-                className={`group flex items-center gap-3.5 rounded-lg overflow-hidden border transition-colors cursor-pointer pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] ${
-                  isCurrent
-                    ? 'bg-[#18181D] border-[#E11D48]/35'
-                    : 'bg-[#121216] border-white/[0.06] hover:bg-[#18181D] hover:border-white/[0.12]'
-                }`}
-              >
-                <ArtworkImage
-                  src={track.cover}
-                  alt={track.title}
-                  accentColor={track.accentColor}
-                  className="h-16 w-16 shrink-0"
-                  loading="eager"
-                />
-                <div className="min-w-0 flex-1">
-                  <p
-                    className={`truncate text-sm font-semibold ${
-                      isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100'
-                    }`}
-                  >
-                    {track.title}
-                  </p>
-                  <p className="truncate text-xs text-zinc-400 mt-0.5">
-                    {track.artist}
-                  </p>
-                </div>
+        <div className="relative z-10">
+          <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+            {getGreeting()}
+          </h1>
+          <p className="mt-1.5 text-sm text-zinc-400">
+            Pure music. Zero noise. Pick up where you left off.
+          </p>
 
-                {isCurrent && isPlaying ? (
-                  <EqualizerBars playing className="shrink-0 mr-1" />
-                ) : (
-                  <span
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E11D48] text-white shadow-md opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-150"
-                    aria-hidden="true"
+          {/* Quick-access grid */}
+          <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+            {isLoadingQuick
+              ? Array.from({ length: 6 }).map((_, idx) => (
+                  <div
+                    key={`quick-skel-${idx}`}
+                    className="flex items-center gap-3.5 rounded-lg overflow-hidden border border-white/[0.06] bg-[#121216] pr-3 animate-pulse"
                   >
-                    {isCurrent && isPlaying ? (
-                      <Pause className="h-4 w-4 fill-current" />
-                    ) : (
-                      <Play className="h-4 w-4 fill-current ml-0.5" />
-                    )}
-                  </span>
-                )}
-              </div>
-            );
-          })}
+                    <div className="h-16 w-16 shrink-0 bg-[#1f1f26]" />
+                    <div className="flex-1 space-y-2 py-2">
+                      <div className="h-3.5 w-3/4 rounded bg-[#1f1f26]" />
+                      <div className="h-3 w-1/2 rounded bg-[#18181D]" />
+                    </div>
+                  </div>
+                ))
+              : quickTracks.map((track) => {
+                  const isCurrent = currentTrack.id === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      onClick={() => playTrack(track, quickTracks)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          playTrack(track, quickTracks);
+                        }
+                      }}
+                      className={`group flex items-center gap-3.5 rounded-lg overflow-hidden border transition-colors cursor-pointer pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] ${
+                        isCurrent
+                          ? 'bg-[#18181D] border-[#E11D48]/35'
+                          : 'bg-[#121216]/90 border-white/[0.06] hover:bg-[#18181D] hover:border-white/[0.12]'
+                      }`}
+                    >
+                      <ArtworkImage
+                        src={track.cover}
+                        alt={track.title}
+                        accentColor={track.accentColor}
+                        className="h-16 w-16 shrink-0"
+                        loading="eager"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-sm font-semibold ${
+                            isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100'
+                          }`}
+                        >
+                          {track.title}
+                        </p>
+                        <p className="truncate text-xs text-zinc-400 mt-0.5">
+                          {track.artist}
+                        </p>
+                      </div>
+
+                      {isCurrent && isPlaying ? (
+                        <EqualizerBars playing className="shrink-0 mr-1" />
+                      ) : (
+                        <span
+                          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E11D48] text-white shadow-md opacity-0 translate-y-0.5 group-hover:opacity-100 group-hover:translate-y-0 transition-all duration-150"
+                          aria-hidden="true"
+                        >
+                          {isCurrent && isPlaying ? (
+                            <Pause className="h-4 w-4 fill-current" />
+                          ) : (
+                            <Play className="h-4 w-4 fill-current ml-0.5" />
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+          </div>
         </div>
       </section>
 
@@ -122,75 +238,106 @@ export const HomePage: React.FC = () => {
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-          {trendingTracks.map((track) => {
-            const isCurrent = currentTrack.id === track.id;
-            return (
-              <div
-                key={track.id}
-                className="group flex flex-col rounded-xl bg-[#121216] border border-white/[0.06] p-3 hover:bg-[#18181D] hover:border-white/[0.12] transition-colors"
-              >
-                <div className="relative aspect-square w-full overflow-hidden rounded-lg mb-3">
-                  <button
-                    type="button"
-                    onClick={() => playTrack(track, trendingTracks)}
-                    className="block w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48]"
-                    aria-label={
-                      isCurrent && isPlaying
-                        ? `Pause ${track.title}`
-                        : `Play ${track.title}`
-                    }
-                  >
-                    <ArtworkImage
-                      src={track.cover}
-                      alt={track.title}
-                      accentColor={track.accentColor}
-                      className="h-full w-full transition-transform duration-300 group-hover:scale-105"
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => playTrack(track, trendingTracks)}
-                    className={`absolute bottom-2 right-2 flex h-10 w-10 items-center justify-center rounded-full bg-[#E11D48] text-white shadow-lg shadow-black/50 transition-all duration-200 hover:bg-[#FF2E4C] hover:scale-105 ${
-                      isCurrent && isPlaying
-                        ? 'opacity-100 translate-y-0'
-                        : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
-                    }`}
-                    aria-label={
-                      isCurrent && isPlaying
-                        ? `Pause ${track.title}`
-                        : `Play ${track.title}`
-                    }
-                  >
-                    {isCurrent && isPlaying ? (
-                      <Pause className="h-4 w-4 fill-current" />
-                    ) : (
-                      <Play className="h-4 w-4 fill-current ml-0.5" />
-                    )}
-                  </button>
+          {isLoadingTrending
+            ? Array.from({ length: 6 }).map((_, idx) => (
+                <div
+                  key={`trend-skel-${idx}`}
+                  className="flex flex-col rounded-xl bg-[#121216] border border-white/[0.06] p-3 animate-pulse"
+                >
+                  <div className="aspect-square w-full rounded-lg bg-[#1f1f26] mb-3" />
+                  <div className="h-3.5 w-4/5 rounded bg-[#1f1f26]" />
+                  <div className="h-3 w-3/5 rounded bg-[#18181D] mt-2" />
+                  <div className="h-2.5 w-1/2 rounded bg-[#18181D] mt-2" />
                 </div>
+              ))
+            : trendingTracks.map((track) => {
+                const isCurrent = currentTrack.id === track.id;
+                const isLiveArtist = track.artistId === 'live';
+                return (
+                  <div
+                    key={track.id}
+                    className={`group flex flex-col rounded-xl bg-[#121216] border p-3 hover:bg-[#18181D] hover:border-white/[0.12] transition-colors ${
+                      isCurrent ? 'border-[#E11D48]/35 bg-[#18181D]' : 'border-white/[0.06]'
+                    }`}
+                  >
+                    <div className="relative aspect-square w-full overflow-hidden rounded-lg mb-3">
+                      <button
+                        type="button"
+                        onClick={() => playTrack(track, trendingTracks)}
+                        className="block w-full h-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48]"
+                        aria-label={
+                          isCurrent && isPlaying
+                            ? `Pause ${track.title}`
+                            : `Play ${track.title}`
+                        }
+                      >
+                        <ArtworkImage
+                          src={track.cover}
+                          alt={track.title}
+                          accentColor={track.accentColor}
+                          className="h-full w-full transition-transform duration-300 group-hover:scale-105"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => playTrack(track, trendingTracks)}
+                        className={`absolute bottom-2 right-2 flex h-10 w-10 items-center justify-center rounded-full bg-[#E11D48] text-white shadow-lg shadow-black/50 transition-all duration-200 hover:bg-[#FF2E4C] hover:scale-105 ${
+                          isCurrent && isPlaying
+                            ? 'opacity-100 translate-y-0'
+                            : 'opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0'
+                        }`}
+                        aria-label={
+                          isCurrent && isPlaying
+                            ? `Pause ${track.title}`
+                            : `Play ${track.title}`
+                        }
+                      >
+                        {isCurrent && isPlaying ? (
+                          <Pause className="h-4 w-4 fill-current" />
+                        ) : (
+                          <Play className="h-4 w-4 fill-current ml-0.5" />
+                        )}
+                      </button>
+                    </div>
 
-                <button
-                  type="button"
-                  onClick={() => playTrack(track, trendingTracks)}
-                  className={`truncate text-sm font-semibold text-left ${
-                    isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100'
-                  }`}
-                >
-                  {track.title}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openArtist(track.artistId)}
-                  className="truncate text-xs text-zinc-400 hover:text-zinc-200 text-left mt-0.5 transition-colors"
-                >
-                  {track.artist}
-                </button>
-                <p className="text-[11px] text-zinc-500 mt-1 tabular-nums">
-                  {track.plays} plays · {track.year}
-                </p>
-              </div>
-            );
-          })}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {isCurrent && (
+                        <EqualizerBars
+                          playing={isPlaying}
+                          className="shrink-0 h-3 w-3"
+                        />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => playTrack(track, trendingTracks)}
+                        className={`truncate text-sm font-semibold text-left ${
+                          isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100'
+                        }`}
+                      >
+                        {track.title}
+                      </button>
+                    </div>
+
+                    {isLiveArtist ? (
+                      <p className="truncate text-xs text-zinc-400 mt-0.5">
+                        {track.artist}
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openArtist(track.artistId)}
+                        className="truncate text-xs text-zinc-400 hover:text-zinc-200 text-left mt-0.5 transition-colors"
+                      >
+                        {track.artist}
+                      </button>
+                    )}
+
+                    <p className="text-[11px] text-zinc-500 mt-1 tabular-nums">
+                      {track.plays} · {track.year}
+                    </p>
+                  </div>
+                );
+              })}
         </div>
       </section>
 

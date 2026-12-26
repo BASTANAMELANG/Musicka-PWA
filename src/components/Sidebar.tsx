@@ -37,15 +37,16 @@ export const Sidebar: React.FC = () => {
           onClick={() => navigateTo('home')}
           className="flex items-center gap-2.5 text-left group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] rounded-md"
         >
-          <span
-            className="h-2.5 w-2.5 rounded-full bg-[#E11D48] shadow-[0_0_12px_rgba(225,29,72,0.85)] transition-transform duration-200 group-hover:scale-110"
-            aria-hidden="true"
+          <img
+            src="/icon.png"
+            alt="MusickaPH"
+            className="h-7 w-7 rounded-lg object-cover shrink-0 transition-transform duration-200 group-hover:scale-105"
           />
           <span className="text-lg font-bold tracking-tight text-white">
             MusickaPH
           </span>
         </button>
-        <p className="mt-1 pl-5 text-[11px] text-zinc-500 tracking-wide">
+        <p className="mt-1 pl-[38px] text-[11px] text-zinc-500 tracking-wide">
           Pure music. Zero noise.
         </p>
       </div>

@@ -97,22 +97,36 @@ export const TrackRow: React.FC<TrackRowProps> = ({
         </button>
 
         <div className="min-w-0">
-          <button
-            type="button"
-            onClick={() => playTrack(track, queueContext)}
-            className={`block max-w-full truncate text-sm font-medium text-left transition-colors ${
-              isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100 group-hover:text-white'
-            }`}
-          >
-            {track.title}
-          </button>
-          <button
-            type="button"
-            onClick={() => openArtist(track.artistId)}
-            className="block max-w-full truncate text-xs text-zinc-400 hover:text-zinc-200 hover:underline text-left transition-colors"
-          >
-            {track.artist}
-          </button>
+          <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={() => playTrack(track, queueContext)}
+              className={`block max-w-full truncate text-sm font-medium text-left transition-colors ${
+                isCurrent ? 'text-[#FF2E4C]' : 'text-zinc-100 group-hover:text-white'
+              }`}
+            >
+              {track.title}
+            </button>
+            {isCurrent && (
+              <EqualizerBars
+                playing={isPlaying}
+                className="shrink-0 h-3 w-3"
+              />
+            )}
+          </div>
+          {track.artistId === 'live' ? (
+            <p className="block max-w-full truncate text-xs text-zinc-400">
+              {track.artist}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openArtist(track.artistId)}
+              className="block max-w-full truncate text-xs text-zinc-400 hover:text-zinc-200 hover:underline text-left transition-colors"
+            >
+              {track.artist}
+            </button>
+          )}
         </div>
       </div>
 

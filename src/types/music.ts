@@ -10,7 +10,7 @@ export interface Track {
   artistId: string;
   album: string;
   genre: string;
-  mood: 'chill' | 'late-night' | 'acoustic' | 'opm' | 'lofi' | 'rnb';
+  mood: 'chill' | 'late-night' | 'acoustic' | 'opm' | 'lofi' | 'rnb' | 'Live';
   year: number;
   duration: number; // seconds
   plays: string;
