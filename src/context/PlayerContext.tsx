@@ -107,6 +107,8 @@ interface PlayerContextValue {
   // Actions
   playTrack: (track: Track, newQueue?: Track[]) => void;
   playPlaylist: (playlistId: string, startIndex?: number) => void;
+  setQueue: (tracks: Track[]) => void;
+  hydrateLiveQueue: (tracks: Track[]) => void;
   togglePlayPause: () => void;
   playNext: () => void;
   playPrevious: () => void;
@@ -151,9 +153,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   const [currentTrack, setCurrentTrack] = useState<Track>(
     () => getTrackById(initial.lastTrackId) ?? TRACKS[0]
   );
-  const [queue, setQueue] = useState<Track[]>(() => [...TRACKS]);
+  const [queue, setQueueState] = useState<Track[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(32); // Start slightly into verse 1 so lyrics highlight looks alive immediately
+  const [currentTime, setCurrentTime] = useState(0);
   const [isShuffled, setIsShuffled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
   const [volume, setVolumeState] = useState(initial.volume);
@@ -188,6 +190,30 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   const toastTimerRef = useRef<number | null>(null);
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const hasUserSelectedRef = useRef(false);
+
+  const setQueue = useCallback((tracks: Track[]) => {
+    setQueueState(tracks);
+  }, []);
+
+  const hydrateLiveQueue = useCallback((tracks: Track[]) => {
+    if (!Array.isArray(tracks) || tracks.length === 0) return;
+    const active = currentTrackRef.current;
+    const isCurrentLive = !active.id.startsWith('trk-');
+    if (isPlayingRef.current && isCurrentLive) return;
+    if (hasUserSelectedRef.current) return;
+
+    setQueueState(tracks);
+    if (!isCurrentLive && !isPlayingRef.current) {
+      setCurrentTrack(tracks[0]);
+      setCurrentTime(0);
+      currentTimeRef.current = 0;
+    }
+  }, []);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -311,30 +337,39 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
       const now = performance.now();
       const delta = (now - lastTick) / 1000;
       lastTick = now;
-      setCurrentTime((prev) => {
-        const next = prev + delta;
-        if (next >= currentTrack.duration) {
-          if (repeatMode === 'one') {
-            audioEngine.seek(0);
-            return 0;
-          }
-          const idx = queue.findIndex((t) => t.id === currentTrack.id);
-          const isLast = idx === queue.length - 1;
-          if (isLast && repeatMode === 'off' && !isShuffled) {
-            setIsPlaying(false);
-            return 0;
-          }
-          const nextTrack = getNextTrack(currentTrack);
-          if (nextTrack) {
-            setCurrentTrack(nextTrack);
-            pushRecent(nextTrack.id);
-            return 0;
-          }
-          setIsPlaying(false);
-          return 0;
+      const next = currentTimeRef.current + delta;
+
+      if (next >= currentTrack.duration) {
+        if (repeatMode === 'one') {
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          audioEngine.seek(0);
+          return;
         }
-        return next;
-      });
+        const idx = queue.findIndex((t) => t.id === currentTrack.id);
+        const isLast = queue.length > 0 && idx === queue.length - 1;
+        if (queue.length === 0 || (isLast && repeatMode === 'off' && !isShuffled)) {
+          currentTimeRef.current = 0;
+          setCurrentTime(0);
+          setIsPlaying(false);
+          return;
+        }
+        const nextTrack = getNextTrack(currentTrack);
+        if (nextTrack) {
+          currentTimeRef.current = 0;
+          setCurrentTrack(nextTrack);
+          setCurrentTime(0);
+          pushRecent(nextTrack.id);
+          return;
+        }
+        currentTimeRef.current = 0;
+        setCurrentTime(0);
+        setIsPlaying(false);
+        return;
+      }
+
+      currentTimeRef.current = next;
+      setCurrentTime(next);
     }, 100);
     return () => window.clearInterval(interval);
   }, [
@@ -349,16 +384,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const playTrack = useCallback(
     (track: Track, newQueue?: Track[]) => {
+      hasUserSelectedRef.current = true;
       if (newQueue && newQueue.length > 0) {
-        setQueue(newQueue);
+        setQueueState(newQueue);
       } else if (!queue.some((t) => t.id === track.id)) {
-        setQueue((prev) => [track, ...prev]);
+        setQueueState((prev) => [track, ...prev]);
       }
 
       if (currentTrack.id === track.id) {
         setIsPlaying((prev) => !prev);
       } else {
         setCurrentTrack(track);
+        currentTimeRef.current = 0;
         setCurrentTime(0);
         pushRecent(track.id);
         setIsPlaying(true);
@@ -378,9 +415,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
         showToast('This playlist is empty');
         return;
       }
+      hasUserSelectedRef.current = true;
       const chosen = tracks[startIndex] ?? tracks[0];
-      setQueue(tracks);
+      setQueueState(tracks);
       setCurrentTrack(chosen);
+      currentTimeRef.current = 0;
       setCurrentTime(0);
       pushRecent(chosen.id);
       setIsPlaying(true);
@@ -466,7 +505,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const addToQueue = useCallback(
     (track: Track) => {
-      setQueue((prev) => {
+      setQueueState((prev) => {
         const filtered = prev.filter((t) => t.id !== track.id);
         return [...filtered, track];
       });
@@ -477,7 +516,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const playNextInQueue = useCallback(
     (track: Track) => {
-      setQueue((prev) => {
+      setQueueState((prev) => {
         const filtered = prev.filter((t) => t.id !== track.id);
         const curIdx = filtered.findIndex((t) => t.id === currentTrack.id);
         if (curIdx === -1) return [track, ...filtered];
@@ -491,11 +530,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const removeFromQueue = useCallback((trackId: string) => {
-    setQueue((prev) => prev.filter((t) => t.id !== trackId));
+    setQueueState((prev) => prev.filter((t) => t.id !== trackId));
   }, []);
 
   const clearUpcomingQueue = useCallback(() => {
-    setQueue([currentTrack]);
+    setQueueState([currentTrack]);
     showToast('Cleared upcoming queue');
   }, [currentTrack, showToast]);
 
@@ -730,6 +769,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({
     toastMessage,
     playTrack,
     playPlaylist,
+    setQueue,
+    hydrateLiveQueue,
     togglePlayPause,
     playNext,
     playPrevious,
