@@ -1,10 +1,12 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Disc3,
   Heart,
   Image as ImageIcon,
   ListMusic,
+  Loader2,
+  Music2,
   Pause,
   Play,
   Repeat,
@@ -17,6 +19,10 @@ import {
 } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../utils/format';
+import {
+  fetchLiveLyrics,
+  type ParsedLyricsResult,
+} from '../utils/lyrics';
 import { ArtworkImage } from './ArtworkImage';
 
 export const NowPlayingOverlay: React.FC = () => {
@@ -47,11 +53,68 @@ export const NowPlayingOverlay: React.FC = () => {
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const [lyricsData, setLyricsData] = useState<ParsedLyricsResult>({
+    mode: 'none',
+    syncedLines: [],
+    plainLines: [],
+  });
+  const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
+
+  // Fetch live synced lyrics from LRCLIB whenever currentTrack changes
+  useEffect(() => {
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadLyrics = async () => {
+      if (!currentTrack.title?.trim()) {
+        setLyricsData({ mode: 'none', syncedLines: [], plainLines: [] });
+        setIsLoadingLyrics(false);
+        return;
+      }
+
+      setIsLoadingLyrics(true);
+      setLyricsData({ mode: 'none', syncedLines: [], plainLines: [] });
+
+      try {
+        const result = await fetchLiveLyrics(
+          currentTrack.title,
+          currentTrack.artist,
+          currentTrack.duration,
+          controller.signal
+        );
+        if (!cancelled) {
+          setLyricsData(result);
+        }
+      } catch (err: unknown) {
+        if (
+          cancelled ||
+          (err as { name?: string })?.name === 'AbortError'
+        ) {
+          return;
+        }
+        setLyricsData({ mode: 'none', syncedLines: [], plainLines: [] });
+      } finally {
+        if (!cancelled) {
+          setIsLoadingLyrics(false);
+        }
+      }
+    };
+
+    void loadLyrics();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [currentTrack.id, currentTrack.title, currentTrack.artist, currentTrack.duration]);
 
   // Determine active synced lyric index based on currentTime
   const activeLyricIndex = useMemo(() => {
-    const lines = currentTrack.lyrics;
-    let idx = 0;
+    if (lyricsData.mode !== 'synced' || lyricsData.syncedLines.length === 0) {
+      return -1;
+    }
+    const lines = lyricsData.syncedLines;
+    let idx = -1;
     for (let i = 0; i < lines.length; i++) {
       if (currentTime >= lines[i].time) {
         idx = i;
@@ -60,16 +123,18 @@ export const NowPlayingOverlay: React.FC = () => {
       }
     }
     return idx;
-  }, [currentTrack.lyrics, currentTime]);
+  }, [lyricsData, currentTime]);
 
   // Smoothly auto-scroll active lyric line into center view
   useEffect(() => {
-    if (!isLyricsOpen || !activeLineRef.current) return;
+    if (!isLyricsOpen || activeLyricIndex < 0 || !activeLineRef.current) {
+      return;
+    }
     activeLineRef.current.scrollIntoView({
       behavior: 'smooth',
       block: 'center',
     });
-  }, [activeLyricIndex, isLyricsOpen, currentTrack.id]);
+  }, [activeLyricIndex, isLyricsOpen, currentTrack.id, lyricsData.mode]);
 
   if (!isLyricsOpen) return null;
 
@@ -264,35 +329,85 @@ export const NowPlayingOverlay: React.FC = () => {
           <div className="flex flex-col lg:h-[440px] min-h-[260px] w-full">
             <div className="flex items-center justify-between mb-3 px-1">
               <span className="text-xs font-medium text-zinc-400">
-                Synced Lyrics
+                {lyricsData.mode === 'synced' ? 'Synced Lyrics' : 'Lyrics'}
               </span>
-              <span className="text-[11px] text-zinc-500">
-                Tap any line to jump
-              </span>
+              {lyricsData.mode === 'synced' && !isLoadingLyrics && (
+                <span className="text-[11px] text-zinc-500">
+                  Tap any line to jump
+                </span>
+              )}
+              {lyricsData.mode === 'plain' && !isLoadingLyrics && (
+                <span className="text-[11px] text-zinc-500">
+                  Plain lyrics
+                </span>
+              )}
             </div>
-            <div className="flex-1 overflow-y-auto scrollbar-none py-10 space-y-5 mask-fade-y">
-              {currentTrack.lyrics.map((line, idx) => {
-                const isActive = idx === activeLyricIndex;
-                const isPast = idx < activeLyricIndex;
-                return (
-                  <button
-                    key={`${currentTrack.id}-${line.time}`}
-                    ref={isActive ? activeLineRef : null}
-                    type="button"
-                    onClick={() => seekTo(line.time)}
-                    className={`block w-full text-left transition-all duration-300 origin-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] rounded-md px-1 ${
-                      isActive
-                        ? 'text-2xl sm:text-[28px] leading-snug font-bold text-white scale-[1.02]'
-                        : isPast
-                          ? 'text-lg sm:text-xl leading-relaxed font-semibold text-zinc-500/60 hover:text-zinc-300'
-                          : 'text-lg sm:text-xl leading-relaxed font-semibold text-zinc-500/75 hover:text-zinc-200'
-                    }`}
+
+            {isLoadingLyrics ? (
+              <div className="flex-1 flex flex-col justify-center gap-4 px-1 py-6">
+                <div className="flex items-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#E11D48]" />
+                  <span>Fetching lyrics...</span>
+                </div>
+                <div className="space-y-3.5 animate-pulse">
+                  <div className="h-6 w-3/4 rounded-md bg-white/[0.08]" />
+                  <div className="h-6 w-2/3 rounded-md bg-white/[0.06]" />
+                  <div className="h-7 w-4/5 rounded-md bg-white/[0.1]" />
+                  <div className="h-6 w-3/5 rounded-md bg-white/[0.06]" />
+                  <div className="h-6 w-2/4 rounded-md bg-white/[0.05]" />
+                </div>
+              </div>
+            ) : lyricsData.mode === 'synced' &&
+              lyricsData.syncedLines.length > 0 ? (
+              <div className="flex-1 overflow-y-auto scrollbar-none py-10 space-y-5 mask-fade-y">
+                {lyricsData.syncedLines.map((line, idx) => {
+                  const isActive = idx === activeLyricIndex;
+                  const isPast =
+                    activeLyricIndex >= 0 && idx < activeLyricIndex;
+                  return (
+                    <button
+                      key={`${currentTrack.id}-${idx}-${line.time}`}
+                      ref={isActive ? activeLineRef : null}
+                      type="button"
+                      onClick={() => seekTo(line.time)}
+                      className={`block w-full text-left transition-all duration-300 origin-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] rounded-md px-1 cursor-pointer ${
+                        isActive
+                          ? 'text-2xl sm:text-[28px] leading-snug font-bold text-white scale-[1.02]'
+                          : isPast
+                            ? 'text-lg sm:text-xl leading-relaxed font-semibold text-zinc-500/60 hover:text-zinc-300'
+                            : 'text-lg sm:text-xl leading-relaxed font-semibold text-zinc-500/75 hover:text-zinc-200'
+                      }`}
+                    >
+                      {line.text}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : lyricsData.mode === 'plain' &&
+              lyricsData.plainLines.length > 0 ? (
+              <div className="flex-1 overflow-y-auto scrollbar-none py-8 space-y-4 mask-fade-y">
+                {lyricsData.plainLines.map((line, idx) => (
+                  <p
+                    key={`${currentTrack.id}-plain-${idx}`}
+                    className="text-lg sm:text-xl leading-relaxed font-medium text-zinc-300 px-1"
                   >
-                    {line.text}
-                  </button>
-                );
-              })}
-            </div>
+                    {line}
+                  </p>
+                ))}
+              </div>
+            ) : (
+              <div className="flex-1 flex flex-col items-center justify-center rounded-2xl border border-white/[0.06] bg-white/[0.02] px-6 py-12 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-white/[0.05] text-zinc-400 mb-3">
+                  <Music2 className="h-5 w-5" />
+                </div>
+                <p className="text-sm font-medium text-zinc-200">
+                  Lyrics not available for this track
+                </p>
+                <p className="mt-1 text-xs text-zinc-500">
+                  Enjoy the music — synced lyrics couldn&apos;t be matched.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </div>
